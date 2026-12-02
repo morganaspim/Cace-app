@@ -1,0 +1,102 @@
+name: Connect Merlin Access to OCI
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-browser-connect.yml]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: merlin-browser-oci-connect
+  cancel-in-progress: false
+
+jobs:
+  connect:
+    if: github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 4
+    steps:
+      - name: Pair the separate access page with Studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          root=/opt/merlin-production-studio
+          release="$root/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c"
+          py="$root/titan-venv/bin/python"
+          scratch=$(mktemp -d "$RUNNER_TEMP/merlin-browser-pair.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          "$py" -B - <<'PY' |
+          import json
+          import os
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode
+
+          origin = "https://merlin-access.wilborn-asso-2808.chatgpt.site"
+          oidc = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          url = oidc + ("&" if "?" in oidc else "?") + urlencode({"audience": origin + "/host-bootstrap"})
+          with urlopen(Request(url, headers={"Authorization": "Bearer " + token}), timeout=12) as response:
+              jwt = json.load(response)["value"]
+          try:
+              request = Request(origin + "/host-bootstrap", data=b"", headers={"Authorization": "Bearer " + jwt})
+              with urlopen(request, timeout=20) as response:
+                  print(json.dumps(json.load(response)["envelope"]))
+          except HTTPError as error:
+              raise SystemExit(f"Access page bootstrap returned HTTP {error.code}.") from None
+          PY
+          sudo -n -u merlin-studio env PYTHONPATH="$root:$release" "$py" -B -c '
+          import json
+          import sys
+          import time
+          import titan_host
+          from merlin_bridge import Studio, config_from, relay_request
+
+          titan_host.ORIGIN = "https://merlin-access.wilborn-asso-2808.chatgpt.site"
+          try:
+              key = titan_host.private_key(titan_host.STATE / "titan-recipient.seed")
+              data = json.loads(sys.stdin.buffer.read(15001))
+              raw = titan_host.open_envelope(data, key, now=int(time.time()))
+              cfg = config_from(raw.decode())
+              assert cfg["origin"] == titan_host.ORIGIN
+              status = Studio(18771).status()
+              assert status["studio_ready"] and status["text_chat_available"]
+              relay_request(cfg, "/bridge/poll", {"status": status})
+              titan_host.atomic_write(titan_host.STATE / "browser-access.json", json.dumps(cfg).encode())
+          except Exception:
+              raise SystemExit("Access page pairing validation failed.") from None
+          print("ACCESS_PAGE_TITAN=validated")
+          '
+          cat > "$scratch/merlin-browser-relay.service" <<'UNIT'
+          [Unit]
+          Description=Merlin Access browser relay
+          After=network-online.target merlin-production-studio.service
+          Wants=network-online.target merlin-production-studio.service
+          ConditionPathExists=/var/lib/merlin-production-studio/pairing/browser-access.json
+
+          [Service]
+          User=merlin-studio
+          Group=merlin-studio
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart=/opt/merlin-production-studio/titan-venv/bin/python /opt/merlin-production-studio/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c/merlin_bridge.py --config /var/lib/merlin-production-studio/pairing/browser-access.json --studio-port 18771 run
+          Restart=on-failure
+          RestartSec=4
+          NoNewPrivileges=yes
+          PrivateTmp=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          UMask=0077
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          sudo -n install -m 0644 "$scratch/merlin-browser-relay.service" /etc/systemd/system/
+          sudo -n systemctl daemon-reload
+          sudo -n systemctl enable merlin-browser-relay.service
+          sudo -n systemctl restart merlin-browser-relay.service
+          systemctl is-active --quiet merlin-browser-relay.service
+          echo 'ACCESS_PAGE_RELAY=running'
