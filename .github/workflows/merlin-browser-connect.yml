@@ -32,19 +32,24 @@ jobs:
           "$py" -B - <<'PY' |
           import json
           import os
-          from urllib.request import Request, urlopen
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
           from urllib.error import HTTPError
           from urllib.parse import urlencode
 
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = build_opener(NoRedirect())
           origin = "https://merlin-access.wilborn-asso-2808.chatgpt.site"
           oidc = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
           token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
           url = oidc + ("&" if "?" in oidc else "?") + urlencode({"audience": origin + "/host-bootstrap"})
-          with urlopen(Request(url, headers={"Authorization": "Bearer " + token}), timeout=12) as response:
+          with opener.open(Request(url, headers={"Authorization": "Bearer " + token}), timeout=12) as response:
               jwt = json.load(response)["value"]
           try:
-              request = Request(origin + "/host-bootstrap", data=b"", headers={"Authorization": "Bearer " + jwt})
-              with urlopen(request, timeout=20) as response:
+              request = Request(origin + "/host-bootstrap", data=b"", headers={"Authorization": "Bearer " + jwt, "User-Agent": "Merlin-OCI-Bootstrap/1.0"})
+              with opener.open(request, timeout=20) as response:
                   print(json.dumps(json.load(response)["envelope"]))
           except HTTPError as error:
               raise SystemExit(f"Access page bootstrap returned HTTP {error.code}.") from None
@@ -55,6 +60,14 @@ jobs:
           import time
           import titan_host
           from merlin_bridge import Studio, config_from, relay_request
+          import merlin_bridge
+
+          original = merlin_bridge.build_opener
+          def named_client(*args):
+              client = original(*args)
+              client.addheaders = [("User-Agent", "Merlin-OCI-Relay/1.0")]
+              return client
+          merlin_bridge.build_opener = named_client
 
           titan_host.ORIGIN = "https://merlin-access.wilborn-asso-2808.chatgpt.site"
           try:
@@ -71,6 +84,20 @@ jobs:
               raise SystemExit("Access page pairing validation failed.") from None
           print("ACCESS_PAGE_TITAN=validated")
           '
+          cat > "$scratch/browser_relay.py" <<'PY'
+          import merlin_bridge
+
+          original = merlin_bridge.build_opener
+          def named_client(*args):
+              client = original(*args)
+              client.addheaders = [("User-Agent", "Merlin-OCI-Relay/1.0")]
+              return client
+          merlin_bridge.build_opener = named_client
+
+          if __name__ == "__main__":
+              merlin_bridge.main()
+          PY
+          sudo -n install -m 0644 "$scratch/browser_relay.py" "$root/browser_relay.py"
           cat > "$scratch/merlin-browser-relay.service" <<'UNIT'
           [Unit]
           Description=Merlin Access browser relay
@@ -82,7 +109,8 @@ jobs:
           User=merlin-studio
           Group=merlin-studio
           Environment=PYTHONDONTWRITEBYTECODE=1
-          ExecStart=/opt/merlin-production-studio/titan-venv/bin/python /opt/merlin-production-studio/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c/merlin_bridge.py --config /var/lib/merlin-production-studio/pairing/browser-access.json --studio-port 18771 run
+          Environment=PYTHONPATH=/opt/merlin-production-studio/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c
+          ExecStart=/opt/merlin-production-studio/titan-venv/bin/python /opt/merlin-production-studio/browser_relay.py --config /var/lib/merlin-production-studio/pairing/browser-access.json --studio-port 18771 run
           Restart=on-failure
           RestartSec=4
           NoNewPrivileges=yes
