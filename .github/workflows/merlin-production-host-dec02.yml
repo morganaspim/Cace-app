@@ -1,4 +1,4 @@
-name: Merlin Production host readiness
+name: Merlin Production OCI service readiness
 
 on:
   push:
@@ -14,40 +14,52 @@ jobs:
     runs-on: [self-hosted, cace, oci, aarch64]
     timeout-minutes: 3
     steps:
-      - name: Check for Merlin Studio and the private connector service
+      - name: Inspect the existing Merlin installation
         shell: bash
+        env:
+          MERLIN_PAIRING: ${{ secrets.MERLIN_PRODUCTION_PAIRING }}
         run: |
           set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          if [[ -n "$MERLIN_PAIRING" ]]; then echo GITHUB_PAIRING_CONFIGURED=yes; else echo GITHUB_PAIRING_CONFIGURED=no; fi
+          unset MERLIN_PAIRING
+          for unit in merlin-server merlin-web merlin-compose merlin-model-provider merlin-plugin-bridge; do
+            echo "UNIT=$unit.service"
+            systemctl show "$unit.service" --no-pager -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus || true
+          done
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
-          from urllib.error import URLError
-          from urllib.request import Request, urlopen
+          import shutil
+          import stat
+          import subprocess
+          from urllib.request import urlopen
 
-          def read(request, timeout=3):
+          def yes(name, condition):
+              print(name + "=" + ("yes" if condition else "no"))
+
+          for command in ("python3.11", "curl", "g++", "git", "docker", "bwrap"):
+              yes("COMMAND_" + command, shutil.which(command))
+          model = Path("/opt/merlin-model-provider/releases/3f432dc172cf06f1af75974dbc4ec2b9135a8a82bd1fa2bfc35c0e53fe69f33e")
+          yes("PINNED_MODEL_READABLE", os.access(model / "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", os.R_OK))
+          yes("PINNED_MODEL_EXECUTABLE", os.access(model / "llama-server", os.X_OK))
+          file = Path.home() / ".config/merlin-plugin/bridge.json"
+          yes("RUNNER_USER_PAIRED", file.is_file() and stat.S_IMODE(file.stat().st_mode) == 0o600)
+          yes("RUNNER_USER_BUS", subprocess.run(
+              ["systemctl", "--user", "show-environment"], stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, timeout=4).returncode == 0)
+          for route, url in (
+              ("STUDIO", "http://127.0.0.1:8771/api/status"),
+              ("CORE", "http://127.0.0.1:8765/health"),
+              ("MODEL", "http://127.0.0.1:8772/health"),
+          ):
               try:
-                  with urlopen(request, timeout=timeout) as response:
-                      return json.load(response)
-              except (OSError, ValueError, URLError):
-                  return None
-
-          headers = {"Authorization": "Bearer Oracle"}
-          vnics = read(Request("http://169.254.169.254/opc/v2/vnics/", headers=headers))
-          matches = [
-              vnic.get("publicIp") == "129.146.160.46"
-              for vnic in (vnics or [])
-              if isinstance(vnic, dict) and vnic.get("publicIp")
-          ]
-          print("PRODUCTION_HOST_MATCH=" + ("yes" if any(matches) else "no" if matches else "unknown"))
-          studio = read("http://127.0.0.1:8771/api/status")
-          print("STUDIO_STATUS_ENDPOINT=" + ("available" if isinstance(studio, dict) else "unavailable"))
-          if isinstance(studio, dict):
-              print("STUDIO_READY=" + str(studio.get("ready") is True).lower())
-              print("TEXT_CHAT_AVAILABLE=" + str(studio.get("plugin_text_chat") is True).lower())
-              print("MODEL_CONFIGURED=" + str((studio.get("model") or {}).get("configured") is True).lower())
-          config = Path.home() / ".config/merlin-plugin/bridge.json"
-          print("RUNNER_USER_PAIRED=" + ("yes" if config.is_file() and not config.stat().st_mode & 0o077 else "no"))
+                  with urlopen(url, timeout=3) as r:
+                      value = json.loads(r.read(65536))
+                  yes(route, isinstance(value, dict))
+                  if route == "STUDIO":
+                      yes("TEXT_CHAT", value.get("plugin_text_chat") is True)
+              except (OSError, ValueError):
+                  yes(route, False)
           PY
-          echo "RUNNER_USER_BRIDGE=$(systemctl --user is-active merlin-plugin-bridge.service 2>/dev/null || true)"
-          echo "SYSTEM_MERLIN_SERVER=$(systemctl is-active merlin-server.service 2>/dev/null || true)"
-          echo "SYSTEM_MERLIN_BRIDGE=$(systemctl is-active merlin-plugin-bridge.service 2>/dev/null || true)"
