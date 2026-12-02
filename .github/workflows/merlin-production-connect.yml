@@ -1,0 +1,66 @@
+name: Pair the private Merlin Production app
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-production-connect.yml]
+permissions:
+  contents: read
+concurrency:
+  group: merlin-production-oci-deploy
+  cancel-in-progress: false
+jobs:
+  pair:
+    if: github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 3
+    steps:
+      - name: Activate the private Titan-paired relay
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          root=/opt/merlin-production-studio
+          release="$root/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c"
+          py="$root/titan-venv/bin/python"
+          sudo -n -u merlin-studio env PYTHONPATH="$root:$release" "$py" -B - <<'PY'
+          import json
+          import time
+          import browser_relay
+          import titan_host
+          from merlin_bridge import Studio, config_from, relay_request
+
+          phase = "load existing access relay"
+          try:
+              access = config_from((titan_host.STATE / "browser-access.json").read_text())
+              assert access["origin"] == "https://merlin-access.wilborn-asso-2808.chatgpt.site"
+              phase = "retrieve encrypted Titan envelope"
+              envelope = relay_request(access, "/host-production-titan", {})["envelope"]
+              phase = "verify and open Titan envelope"
+              recipient = titan_host.private_key(titan_host.STATE / "titan-recipient.seed")
+              config = config_from(titan_host.open_envelope(envelope, recipient, now=int(time.time())).decode())
+              assert config["origin"] == "https://merlin-production.wilborn-asso-2808.chatgpt.site"
+              phase = "check production relay"
+              status = Studio(18771).status()
+              assert status["studio_ready"] and status["text_chat_available"]
+              relay_request(config, "/bridge/poll", {"status": status})
+              phase = "persist production configuration"
+              titan_host.atomic_write(titan_host.STATE / "bridge.json", json.dumps(config).encode())
+          except Exception:
+              raise SystemExit("Production pairing stopped at " + phase + ".") from None
+          print("PRODUCTION_TITAN_PAIRING=validated")
+          PY
+          scratch=$(mktemp -d "$RUNNER_TEMP/merlin-production-relay.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          cat >"$scratch/client.conf" <<UNIT
+          [Service]
+          Environment=PYTHONPATH=$release
+          ExecStart=
+          ExecStart=$py $root/browser_relay.py --config /var/lib/merlin-production-studio/pairing/bridge.json --studio-port 18771 run
+          UNIT
+          sudo -n install -d -m 0755 /etc/systemd/system/merlin-production-relay.service.d
+          sudo -n install -m 0644 "$scratch/client.conf" /etc/systemd/system/merlin-production-relay.service.d/client.conf
+          sudo -n systemctl daemon-reload
+          sudo -n systemctl enable merlin-production-relay.service
+          sudo -n systemctl restart merlin-production-relay.service
+          systemctl is-active --quiet merlin-production-relay.service
+          echo 'PRODUCTION_RELAY=running'
