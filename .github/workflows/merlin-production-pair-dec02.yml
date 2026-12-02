@@ -1,0 +1,69 @@
+name: Pair the OCI Merlin Production host
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-production-pair-dec02.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merlin-production-oci-deploy
+  cancel-in-progress: false
+
+jobs:
+  pair:
+    if: github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 3
+    environment: merlin-production-oci
+    steps:
+      - name: Pair Studio with its private ChatGPT app
+        shell: bash
+        env:
+          MERLIN_PAIRING: ${{ secrets.MERLIN_PRODUCTION_PAIRING }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          test "$(uname -m)" = aarch64
+          systemctl is-active --quiet merlin-production-studio.service
+          if [[ -z "$MERLIN_PAIRING" ]]; then
+            echo 'MERLIN_PAIRING=requires-environment-secret'
+            exit 0
+          fi
+          release=/opt/merlin-production-studio/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c
+          py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
+          code=$(cat <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+          import tempfile
+          from merlin_bridge import config_from, relay_request, Studio
+
+          path = Path("/var/lib/merlin-production-studio/pairing/bridge.json")
+          try:
+              data = config_from(sys.stdin.read(8193))
+              assert data["origin"] == "https://merlin-production.wilborn-asso-2808.chatgpt.site"
+              status = Studio(18771).status()
+              assert status["studio_ready"] and status["text_chat_available"]
+              relay_request(data, "/bridge/poll", {"status": status})
+          except Exception:
+              raise SystemExit("Pairing credential validation or private relay probe failed.")
+          fd, temporary = tempfile.mkstemp(prefix=".pair-", dir=path.parent)
+          try:
+              with os.fdopen(fd, "w") as output:
+                  json.dump(data, output)
+              os.replace(temporary, path)
+          finally:
+              if os.path.exists(temporary):
+                  os.unlink(temporary)
+          PY
+          )
+          printf '%s' "$MERLIN_PAIRING" |
+            sudo -n -u merlin-studio env PYTHONPATH="$release" "$py" -B -c "$code"
+          unset MERLIN_PAIRING
+          sudo -n systemctl restart merlin-production-relay.service
+          systemctl is-active --quiet merlin-production-relay.service
+          echo 'MERLIN_PAIRING=connected'
