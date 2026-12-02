@@ -1,0 +1,53 @@
+name: Merlin Production host readiness
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-production-host-dec02.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  host-readiness:
+    if: github.run_attempt == 1
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 3
+    steps:
+      - name: Check for Merlin Studio and the private connector service
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.error import URLError
+          from urllib.request import Request, urlopen
+
+          def read(request, timeout=3):
+              try:
+                  with urlopen(request, timeout=timeout) as response:
+                      return json.load(response)
+              except (OSError, ValueError, URLError):
+                  return None
+
+          headers = {"Authorization": "Bearer Oracle"}
+          vnics = read(Request("http://169.254.169.254/opc/v2/vnics/", headers=headers))
+          matches = [
+              vnic.get("publicIp") == "129.146.160.46"
+              for vnic in (vnics or [])
+              if isinstance(vnic, dict) and vnic.get("publicIp")
+          ]
+          print("PRODUCTION_HOST_MATCH=" + ("yes" if any(matches) else "no" if matches else "unknown"))
+          studio = read("http://127.0.0.1:8771/api/status")
+          print("STUDIO_STATUS_ENDPOINT=" + ("available" if isinstance(studio, dict) else "unavailable"))
+          if isinstance(studio, dict):
+              print("STUDIO_READY=" + str(studio.get("ready") is True).lower())
+              print("TEXT_CHAT_AVAILABLE=" + str(studio.get("plugin_text_chat") is True).lower())
+              print("MODEL_CONFIGURED=" + str((studio.get("model") or {}).get("configured") is True).lower())
+          config = Path.home() / ".config/merlin-plugin/bridge.json"
+          print("RUNNER_USER_PAIRED=" + ("yes" if config.is_file() and not config.stat().st_mode & 0o077 else "no"))
+          PY
+          echo "RUNNER_USER_BRIDGE=$(systemctl --user is-active merlin-plugin-bridge.service 2>/dev/null || true)"
+          echo "SYSTEM_MERLIN_SERVER=$(systemctl is-active merlin-server.service 2>/dev/null || true)"
+          echo "SYSTEM_MERLIN_BRIDGE=$(systemctl is-active merlin-plugin-bridge.service 2>/dev/null || true)"
