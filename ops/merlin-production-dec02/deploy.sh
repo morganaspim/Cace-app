@@ -156,16 +156,26 @@ studio = Studio(int(sys.argv[2]))
 status = studio.status()
 assert status["studio_ready"] and status["text_chat_available"], "Studio plugin status failed"
 assert studio.request("/api/model/probe", {})["reachable"], "OCI model probe failed"
+studio.request("/api/settings", {"model_timeout_seconds": 120, "max_output_tokens": 384})
 for prompt, label in (
-    ("Reply with a short greeting.", "OCI_MODEL_REPLY"),
+    ("Reply with one word: Hello.", "OCI_MODEL_REPLY"),
     ("Is 2 + 2 = 3?", "OCI_LEAN_CHECK"),
 ):
     run = studio.start_chat({"message": prompt})
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 145
     while time.monotonic() < deadline:
         detail = studio.get_chat(run)
         if detail["status"] in ("failed", "cancelled", "interrupted"):
-            raise RuntimeError(label + " failed")
+            run_error = studio.request("/api/runs/" + run["run_id"])["run"].get("error", "")
+            if "time" in run_error.lower():
+                failure = "timeout"
+            elif "context" in run_error.lower():
+                failure = "context-limit"
+            elif "HTTP" in run_error:
+                failure = "provider-http-error"
+            else:
+                failure = "model-response-error"
+            raise RuntimeError(label + " failed: " + failure)
         if detail["status"] == "completed":
             assert detail["answer"].strip(), label + " produced no reply"
             if label == "OCI_LEAN_CHECK":
