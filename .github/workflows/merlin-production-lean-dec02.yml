@@ -25,11 +25,31 @@ jobs:
           test "$RUNNER_NAME" = cace-oci-a1
           test "$(uname -m)" = aarch64
           systemctl is-active --quiet merlin-production-studio.service
-          bwrap --help | awk '/--disable-userns/{found=1} END{exit !found}' || {
-            echo 'ISOLATION_FLAG_MISSING=yes'; exit 1;
-          }
           scratch=$(mktemp -d "$RUNNER_TEMP/merlin-lean.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
+          root=/opt/merlin-production-studio
+          bwrap=/usr/bin/bwrap
+          if ! "$bwrap" --help | awk '/--disable-userns/{found=1} END{exit !found}'; then
+            bwrap="$root/bin/bwrap"
+            if ! sudo -n test -x "$bwrap"; then
+              if ! command -v meson >/dev/null || ! command -v ninja >/dev/null ||
+                 ! pkg-config --exists libcap; then
+                sudo -n dnf -y --setopt=install_weak_deps=False install meson ninja-build libcap-devel
+              fi
+              revision=9ca3b05ec787acfb4b17bed37db5719fa777834f
+              source="$scratch/bwrap-source"
+              git init --quiet "$source"
+              git -C "$source" fetch --quiet --depth=1 https://github.com/containers/bubblewrap.git "$revision"
+              test "$(git -C "$source" rev-parse FETCH_HEAD)" = "$revision"
+              git -C "$source" checkout --quiet --detach FETCH_HEAD
+              meson setup "$source/build" "$source" -Dman=disabled -Dtests=false \
+                -Dselinux=disabled -Dbash_completion=disabled -Dzsh_completion=disabled
+              meson compile -C "$source/build" bwrap
+              sudo -n install -d -m 0755 "$root/bin"
+              sudo -n install -m 0755 "$source/build/bwrap" "$bwrap"
+            fi
+          fi
+          "$bwrap" --help | awk '/--disable-userns/{found=1} END{exit !found}'
           url=https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux_aarch64.zip
           size=528357234
           curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
@@ -40,11 +60,10 @@ jobs:
           chmod -R a+rX "$scratch/$versioned"
           chmod 0755 "$scratch"
           chmod 0755 "$scratch/$versioned/bin/lean"
-          root=/opt/merlin-production-studio
           py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
           revision=a8619e645b42bdfef18dc2537ac8a3919d91ca0c
           release="$root/releases/$revision"
-          sudo -n -u merlin-studio env MERLIN_LEAN_ROOT="$scratch/$versioned" \
+          sudo -n -u merlin-studio env MERLIN_LEAN_ROOT="$scratch/$versioned" MERLIN_LEAN_BWRAP="$bwrap" \
             PYTHONPATH="$release/portable/merlin_studio" "$py" -B - <<'PY'
           from lean_check import LeanVerifier
           checker = LeanVerifier()
@@ -56,6 +75,10 @@ jobs:
             sudo -n chown -R root:root "$scratch/$versioned"
             sudo -n mv -- "$scratch/$versioned" "$root/lean-4.19.0"
           fi
+          printf '[Service]\nEnvironment=MERLIN_LEAN_BWRAP=%s\n' "$bwrap" > "$scratch/lean.conf"
+          sudo -n install -d -m 0755 /etc/systemd/system/merlin-production-studio.service.d
+          sudo -n install -m 0644 "$scratch/lean.conf" /etc/systemd/system/merlin-production-studio.service.d/lean.conf
+          sudo -n systemctl daemon-reload
           sudo -n systemctl restart merlin-production-studio.service
           for _ in $(seq 1 20); do
             if curl -fsS --max-time 2 http://127.0.0.1:18771/api/status >/dev/null 2>&1; then break; fi
