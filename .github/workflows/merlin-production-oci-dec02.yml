@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Activate and verify isolated Studio and model
+      - name: Activate standalone Studio using the existing loopback model
         shell: bash
         run: bash ops/merlin-production-dec02/deploy.sh
       - name: Capture bounded service state after failure
