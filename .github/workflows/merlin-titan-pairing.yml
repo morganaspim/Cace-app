@@ -1,0 +1,68 @@
+name: Titan pairing for the OCI Merlin host
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-titan-pairing.yml, ops/merlin-production-dec02/titan_host.py]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merlin-production-oci-deploy
+  cancel-in-progress: false
+
+jobs:
+  recipient:
+    if: github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Initialize the host-only Titan key
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          test "$(uname -m)" = aarch64
+          root=/opt/merlin-production-studio
+          py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
+          if ! sudo -n test -x "$root/titan-venv/bin/python"; then
+            scratch=$(mktemp -d "$RUNNER_TEMP/merlin-titan.XXXXXXXX")
+            trap 'rm -rf -- "$scratch"' EXIT
+            "$py" -m venv "$scratch/venv"
+            "$scratch/venv/bin/python" -m pip --disable-pip-version-check install --only-binary=:all: 'cryptography==50.0.0'
+            chmod -R a+rX "$scratch/venv"
+            sudo -n chown -R root:root "$scratch/venv"
+            sudo -n mv -- "$scratch/venv" "$root/titan-venv"
+          fi
+          sudo -n install -m 0644 ops/merlin-production-dec02/titan_host.py "$root/titan_host.py"
+          sudo -n -u merlin-studio "$root/titan-venv/bin/python" -B "$root/titan_host.py" init
+  pair:
+    needs: recipient
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 3
+    environment: merlin-production-oci
+    steps:
+      - name: Import the encrypted Titan pairing envelope
+        shell: bash
+        env:
+          TITAN_ENVELOPE: ${{ secrets.MERLIN_TITAN_PAIRING }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          if [[ -z "$TITAN_ENVELOPE" ]]; then
+            echo 'TITAN_PAIRING=awaiting-encrypted-envelope'
+            exit 0
+          fi
+          root=/opt/merlin-production-studio
+          release="$root/releases/a8619e645b42bdfef18dc2537ac8a3919d91ca0c"
+          printf '%s' "$TITAN_ENVELOPE" |
+            sudo -n -u merlin-studio env PYTHONPATH="$release" "$root/titan-venv/bin/python" -B "$root/titan_host.py" install
+          unset TITAN_ENVELOPE
+          sudo -n systemctl restart merlin-production-relay.service
+          systemctl is-active --quiet merlin-production-relay.service
