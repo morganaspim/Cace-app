@@ -1,0 +1,79 @@
+name: Verify Merlin Production Lean on OCI
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-production-lean-dec02.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merlin-production-oci-deploy
+  cancel-in-progress: false
+
+jobs:
+  lean:
+    if: github.run_attempt == 1 && github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 9
+    steps:
+      - name: Verify isolated ARM64 Lean before activating it in Studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          test "$(uname -m)" = aarch64
+          systemctl is-active --quiet merlin-production-studio.service
+          bwrap --help | awk '/--disable-userns/{found=1} END{exit !found}' || {
+            echo 'ISOLATION_FLAG_MISSING=yes'; exit 1;
+          }
+          scratch=$(mktemp -d "$RUNNER_TEMP/merlin-lean.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          url=https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux_aarch64.zip
+          size=528357234
+          curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 \
+            --max-time 180 --max-filesize "$size" "$url" -o "$scratch/lean.zip"
+          test "$(stat -c '%s' "$scratch/lean.zip")" = "$size"
+          versioned=lean-4.19.0-linux_aarch64
+          unzip -q "$scratch/lean.zip" -d "$scratch"
+          chmod -R a+rX "$scratch/$versioned"
+          chmod 0755 "$scratch"
+          chmod 0755 "$scratch/$versioned/bin/lean"
+          root=/opt/merlin-production-studio
+          py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
+          revision=a8619e645b42bdfef18dc2537ac8a3919d91ca0c
+          release="$root/releases/$revision"
+          sudo -n -u merlin-studio env MERLIN_LEAN_ROOT="$scratch/$versioned" \
+            PYTHONPATH="$release/portable/merlin_studio" "$py" -B - <<'PY'
+          from lean_check import LeanVerifier
+          checker = LeanVerifier()
+          receipt = checker.calculate(["2 + 2", "3"])
+          print("ISOLATED_LEAN_VERDICT=" + receipt["status"], flush=True)
+          assert receipt["status"] == "disproved", "ARM64 Lean isolation or kernel check failed"
+          PY
+          if ! sudo -n test -e "$root/lean-4.19.0"; then
+            sudo -n chown -R root:root "$scratch/$versioned"
+            sudo -n mv -- "$scratch/$versioned" "$root/lean-4.19.0"
+          fi
+          sudo -n systemctl restart merlin-production-studio.service
+          for _ in $(seq 1 20); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18771/api/status >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          PYTHONPATH="$release" "$py" -B - <<'PY'
+          import time
+          from merlin_bridge import Studio
+          studio = Studio(18771)
+          assert studio.request("/api/status")["lean"]["available"], "Studio Lean is unavailable"
+          run = studio.start_chat({"message":"Is 2 + 2 = 3?"})
+          for _ in range(60):
+              detail = studio.get_chat(run)
+              if detail["status"] == "completed":
+                  assert detail["lean_verification"]["status"] == "disproved"
+                  print("OCI_STUDIO_LEAN=disproved", flush=True)
+                  break
+              time.sleep(.25)
+          else:
+              raise RuntimeError("Studio did not return a Lean receipt")
+          PY
