@@ -32,10 +32,14 @@ jobs:
           if ! "$bwrap" --help | awk '/--disable-userns/{found=1} END{exit !found}'; then
             bwrap="$root/bin/bwrap"
             if ! sudo -n test -x "$bwrap"; then
-              if ! command -v meson >/dev/null || ! command -v ninja >/dev/null ||
-                 ! pkg-config --exists libcap; then
-                sudo -n dnf -y --setopt=install_weak_deps=False install meson ninja-build libcap-devel
+              if ! pkg-config --exists libcap; then
+                sudo -n dnf -y --setopt=install_weak_deps=False install libcap-devel
               fi
+              py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
+              "$py" -m venv "$scratch/build-env"
+              "$scratch/build-env/bin/pip" --disable-pip-version-check install --no-deps \
+                'meson==1.5.2' 'ninja==1.11.1.4'
+              export PATH="$scratch/build-env/bin:$PATH"
               revision=9ca3b05ec787acfb4b17bed37db5719fa777834f
               source="$scratch/bwrap-source"
               git init --quiet "$source"
@@ -58,12 +62,18 @@ jobs:
           versioned=lean-4.19.0-linux_aarch64
           unzip -q "$scratch/lean.zip" -d "$scratch"
           chmod -R a+rX "$scratch/$versioned"
-          chmod 0755 "$scratch"
-          chmod 0755 "$scratch/$versioned/bin/lean"
+          sudo -n install -d -m 0755 "$root"
+          stage="$root/lean-4.19.0-staged"
+          sudo -n test ! -e "$stage"
+          sudo -n chown -R root:root "$scratch/$versioned"
+          sudo -n mv -- "$scratch/$versioned" "$stage"
+          cleanup() { sudo -n rm -rf -- "$stage"; rm -rf -- "$scratch"; }
+          trap cleanup EXIT
+          sudo -n chmod 0755 "$stage/bin/lean"
           py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
           revision=a8619e645b42bdfef18dc2537ac8a3919d91ca0c
           release="$root/releases/$revision"
-          sudo -n -u merlin-studio env MERLIN_LEAN_ROOT="$scratch/$versioned" MERLIN_LEAN_BWRAP="$bwrap" \
+          sudo -n -u merlin-studio env MERLIN_LEAN_ROOT="$stage" MERLIN_LEAN_BWRAP="$bwrap" \
             PYTHONPATH="$release/portable/merlin_studio" "$py" -B - <<'PY'
           from lean_check import LeanVerifier
           checker = LeanVerifier()
@@ -72,8 +82,7 @@ jobs:
           assert receipt["status"] == "disproved", "ARM64 Lean isolation or kernel check failed"
           PY
           if ! sudo -n test -e "$root/lean-4.19.0"; then
-            sudo -n chown -R root:root "$scratch/$versioned"
-            sudo -n mv -- "$scratch/$versioned" "$root/lean-4.19.0"
+            sudo -n mv -- "$stage" "$root/lean-4.19.0"
           fi
           printf '[Service]\nEnvironment=MERLIN_LEAN_BWRAP=%s\n' "$bwrap" > "$scratch/lean.conf"
           sudo -n install -d -m 0755 /etc/systemd/system/merlin-production-studio.service.d
