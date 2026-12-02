@@ -1,4 +1,4 @@
-name: Deploy standalone Merlin Production to OCI
+name: Deploy Merlin Production reliability release to OCI
 
 on:
   push:
@@ -26,9 +26,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Qualify Studio with bounded local inference
+      - name: Stage and verify the pinned reliability release
         shell: bash
-        run: bash ops/merlin-production-dec02/deploy.sh
+        run: bash ops/merlin-production-dec02/upgrade-reliability.sh
       - name: Capture bounded service state after failure
         if: failure()
         shell: bash
