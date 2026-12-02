@@ -23,11 +23,11 @@ jobs:
           test "$RUNNER_NAME" = cace-oci-a1
           if [[ -n "$MERLIN_PAIRING" ]]; then echo GITHUB_PAIRING_CONFIGURED=yes; else echo GITHUB_PAIRING_CONFIGURED=no; fi
           unset MERLIN_PAIRING
-          for unit in merlin-server merlin-web merlin-compose merlin-model-provider merlin-plugin-bridge; do
+          for unit in merlin-production-studio merlin-production-model merlin-model-provider; do
             echo "UNIT=$unit.service"
             systemctl show "$unit.service" --no-pager -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus || true
           done
-          python3 - <<'PY'
+          sudo -n python3 - <<'PY'
           import json
           import os
           from pathlib import Path
@@ -39,27 +39,34 @@ jobs:
           def yes(name, condition):
               print(name + "=" + ("yes" if condition else "no"))
 
-          for command in ("python3.11", "curl", "g++", "git", "docker", "bwrap"):
-              yes("COMMAND_" + command, shutil.which(command))
-          model = Path("/opt/merlin-model-provider/releases/3f432dc172cf06f1af75974dbc4ec2b9135a8a82bd1fa2bfc35c0e53fe69f33e")
-          yes("PINNED_MODEL_READABLE", os.access(model / "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", os.R_OK))
-          yes("PINNED_MODEL_EXECUTABLE", os.access(model / "llama-server", os.X_OK))
-          file = Path.home() / ".config/merlin-plugin/bridge.json"
-          yes("RUNNER_USER_PAIRED", file.is_file() and stat.S_IMODE(file.stat().st_mode) == 0o600)
-          yes("RUNNER_USER_BUS", subprocess.run(
-              ["systemctl", "--user", "show-environment"], stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL, timeout=4).returncode == 0)
-          for route, url in (
-              ("STUDIO", "http://127.0.0.1:8771/api/status"),
-              ("CORE", "http://127.0.0.1:8765/health"),
-              ("MODEL", "http://127.0.0.1:8772/health"),
-          ):
+          checks = {
+              "permission": "permission denied",
+              "missing_file": "no such file or directory",
+              "import": "modulenotfounderror",
+              "bad_interpreter": "failed at step exec",
+              "workdir": "failed at step chdir",
+              "address_in_use": "address already in use",
+              "loader": "error while loading shared libraries",
+              "sqlite": "unable to open database file",
+              "model_load": "failed to load model",
+          }
+          for service in ("merlin-production-studio", "merlin-production-model"):
+              log = subprocess.run(
+                  ["journalctl", "-u", service, "-n", "80", "-o", "cat", "--no-pager"],
+                  capture_output=True, text=True, timeout=8).stdout.lower()
+              print(service + "_failure_classes=" + ",".join(k for k, v in checks.items() if v in log))
+          existing = subprocess.run(
+              ["systemctl", "show", "merlin-model-provider", "-p", "ExecStart", "--value"],
+              capture_output=True, text=True, timeout=4).stdout
+          import re
+          match = re.search(r"--port(?:=|\s+)([0-9]{2,5})(?:\s|;)", existing)
+          if match and re.search(r"--host(?:=|\s+)127\.0\.0\.1(?:\s|;)", existing):
+              port = int(match[1])
               try:
-                  with urlopen(url, timeout=3) as r:
-                      value = json.loads(r.read(65536))
-                  yes(route, isinstance(value, dict))
-                  if route == "STUDIO":
-                      yes("TEXT_CHAT", value.get("plugin_text_chat") is True)
+                  with urlopen(f"http://127.0.0.1:{port}/health", timeout=4) as result:
+                      yes("EXISTING_LOOPBACK_MODEL_HEALTHY", result.status == 200)
               except (OSError, ValueError):
-                  yes(route, False)
+                  yes("EXISTING_LOOPBACK_MODEL_HEALTHY", False)
+          for cmd in ("zstd", "unzstd", "podman", "bwrap"):
+              yes("COMMAND_" + cmd, shutil.which(cmd))
           PY
