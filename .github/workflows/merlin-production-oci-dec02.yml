@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Deploy and qualify separately bound Studio and model
+      - name: Activate and verify isolated Studio and model
         shell: bash
         run: bash ops/merlin-production-dec02/deploy.sh
       - name: Capture bounded service state after failure

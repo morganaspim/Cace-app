@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "Deployment failed at line $LINENO" >&2' ERR
 umask 077
 [[ ${RUNNER_NAME:-} == cace-oci-a1 && $(uname -m) == aarch64 ]]
 [[ ${GITHUB_REPOSITORY:-} == morganaspim/Cace-app ]]
@@ -16,15 +17,16 @@ printf '%s  %s\n' \
 echo 'Pinned OCI model verified.'
 
 py=
-for candidate in /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /usr/bin/python3 \
-    /opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13; do
-    if [[ -x "$candidate" ]] && "$candidate" -c 'import sqlite3; import sys; assert sys.version_info >= (3, 10)'; then
+for candidate in /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 \
+    /opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13 /usr/bin/python3; do
+    if [[ -x "$candidate" ]] && "$candidate" -c 'import sqlite3; import sys; sys.exit(sys.version_info < (3, 10))'; then
         py=$candidate
         break
     fi
 done
 [[ -n "$py" ]] || { echo 'Python 3.10 or newer is required.' >&2; exit 1; }
 
+echo "PYTHON_VERSION=$("$py" -c 'import platform; print(platform.python_version())')"
 package_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 scratch=$(mktemp -d "${RUNNER_TEMP:?}/merlin-studio-deploy.XXXXXXXX")
 active=0
@@ -44,6 +46,7 @@ git -C "$scratch/source" fetch --quiet --depth=1 https://github.com/Mannyspiro/e
 mkdir -p "$scratch/product"
 git -C "$scratch/source" archive FETCH_HEAD portable/merlin_studio python | tar -xf - -C "$scratch/product"
 install -m 0644 "$package_dir/merlin_bridge.py" "$scratch/product/merlin_bridge.py"
+echo "STUDIO_SOURCE_VERIFIED=$revision"
 
 account=merlin-studio
 if ! id -u "$account" >/dev/null 2>&1; then
@@ -60,18 +63,27 @@ if ! sudo -n test -e "$release"; then
     sudo -n chown -R root:root "$scratch/product"
     sudo -n mv -- "$scratch/product" "$release"
 fi
-sudo -n -u "$account" test -r "$model"
-sudo -n -u "$account" test -x "$binary"
+if ! sudo -n -u "$account" test -r "$model" || ! sudo -n -u "$account" test -x "$binary"; then
+    sudo -n install -d -m 0755 "$root/inference"
+    sudo -n install -m 0644 "$model" "$root/inference/model.gguf"
+    sudo -n install -m 0755 "$binary" "$root/inference/llama-server"
+    model="$root/inference/model.gguf"
+    binary="$root/inference/llama-server"
+fi
+echo 'MODEL_FILES_READY=yes' 
 
 lean_root="$root/lean-4.19.0"
 if ! sudo -n test -x "$lean_root/bin/lean"; then
-    command -v zstd >/dev/null
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --max-time 180 \
-        'https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux_aarch64.tar.zst' -o "$scratch/lean.tar.zst"
-    tar --zstd -xf "$scratch/lean.tar.zst" -C "$scratch" --no-same-owner
-    "$scratch/lean-4.19.0-linux_aarch64/bin/lean" --version | grep -F 'version 4.19.0,'
-    sudo -n chown -R root:root "$scratch/lean-4.19.0-linux_aarch64"
-    sudo -n mv -- "$scratch/lean-4.19.0-linux_aarch64" "$lean_root"
+    if command -v zstd >/dev/null &&
+       curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --max-time 120 \
+         'https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux_aarch64.tar.zst' -o "$scratch/lean.tar.zst" &&
+       tar --zstd -xf "$scratch/lean.tar.zst" -C "$scratch" --no-same-owner &&
+       "$scratch/lean-4.19.0-linux_aarch64/bin/lean" --version | grep -F 'version 4.19.0,'; then
+        sudo -n chown -R root:root "$scratch/lean-4.19.0-linux_aarch64"
+        sudo -n mv -- "$scratch/lean-4.19.0-linux_aarch64" "$lean_root"
+    else
+        echo 'ARM64 Lean installation is unavailable; Studio will report checker status.'
+    fi
 fi
 
 cat >"$scratch/merlin-production-model.service" <<UNIT
