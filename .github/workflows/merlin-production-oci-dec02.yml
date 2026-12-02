@@ -1,0 +1,39 @@
+name: Deploy standalone Merlin Production to OCI
+
+on:
+  push:
+    branches: [ops/merlin-production-host-dec02]
+    paths: [.github/workflows/merlin-production-oci-dec02.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merlin-production-oci-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.run_attempt == 1 &&
+      github.repository == 'morganaspim/Cace-app' &&
+      github.actor == 'morganaspim'
+    runs-on: [self-hosted, cace, oci, aarch64]
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Deploy and qualify separately bound Studio and model
+        shell: bash
+        run: bash ops/merlin-production-dec02/deploy.sh
+      - name: Capture bounded service state after failure
+        if: failure()
+        shell: bash
+        run: |
+          for unit in merlin-production-model merlin-production-studio merlin-production-relay; do
+            echo "UNIT=$unit"
+            systemctl show "$unit" -p LoadState -p ActiveState -p SubState -p ExecMainStatus -p Result
+          done
