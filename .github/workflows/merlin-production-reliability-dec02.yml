@@ -1,4 +1,4 @@
-name: Upgrade Merlin Production reliability on OCI
+name: Verify and deploy Merlin Production reliability on OCI
 
 on:
   push:
