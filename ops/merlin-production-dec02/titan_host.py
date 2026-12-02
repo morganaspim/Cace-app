@@ -42,7 +42,7 @@ def private_key(path):
         raw = f.read(65)
     if len(raw) != 64:
         raise ValueError("Invalid recipient key")
-    return MLKEM768PrivateKey.from_private_bytes(raw)
+    return MLKEM768PrivateKey.from_seed_bytes(raw)
 
 def atomic_write(path, raw):
     fd, temp = tempfile.mkstemp(prefix=".titan-", dir=path.parent)
