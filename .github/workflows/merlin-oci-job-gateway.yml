@@ -40,6 +40,7 @@ jobs:
           import subprocess
           import sys
           import types
+          import urllib.error
           import urllib.parse
           import urllib.request
           import uuid
@@ -191,6 +192,9 @@ jobs:
               endpoint = "http://127.0.0.1:8765/mcp"
               session_id = None
               protocol_version = "2025-03-26"
+              read_only_tools = (
+                  "get_control_capabilities", "get_cace_runtime_status", "get_github_runner_status"
+              )
 
               def rpc(method: str, request_id, params=None):
                   nonlocal session_id
@@ -212,6 +216,11 @@ jobs:
                       headers=headers,
                       method="POST",
                   )
+                  # Stage names are fixed by this probe, not returned by the server.
+                  stage = method
+                  if method == "tools/call":
+                      tool_name = (params or {}).get("name")
+                      stage = "tools/call:" + (tool_name if tool_name in read_only_tools else "unknown")
                   try:
                       with urllib.request.urlopen(req, timeout=8) as response:
                           response_body = response.read(1024 * 1024 + 1)
@@ -219,8 +228,12 @@ jobs:
                               raise RuntimeError("MCP response exceeded the 1 MiB limit")
                           response_type = response.headers.get("Content-Type", "")
                           session_id = response.headers.get("Mcp-Session-Id", session_id)
+                  except urllib.error.HTTPError as exc:
+                      # Exclude URLs, headers, reason strings and response bodies.
+                      code = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else "unknown"
+                      raise RuntimeError(f"MCP HTTP request failed at {stage}: HTTP {code}") from None
                   except Exception as exc:
-                      raise RuntimeError(f"MCP HTTP request failed: {type(exc).__name__}") from None
+                      raise RuntimeError(f"MCP HTTP request failed at {stage}: {type(exc).__name__}") from None
                   if not response_body:
                       return {}
                   text_body = response_body.decode("utf-8", errors="replace")
@@ -268,7 +281,7 @@ jobs:
               )
               results = {}
               for request_id, tool_name in enumerate(
-                  ("get_control_capabilities", "get_cace_runtime_status", "get_github_runner_status"),
+                  read_only_tools,
                   start=3,
               ):
                   if tool_name not in tool_names:

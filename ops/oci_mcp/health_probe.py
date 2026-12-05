@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 MCP_ENDPOINT = "http://127.0.0.1:8765/mcp"
@@ -66,13 +67,22 @@ def probe_local_mcp() -> dict[str, Any]:
             headers=headers,
             method="POST",
         )
+        # Stage names come only from this fixed read-only probe, never server text.
+        stage = method
+        if method == "tools/call":
+            tool_name = (params or {}).get("name")
+            stage = "tools/call:" + (tool_name if tool_name in READ_ONLY_TOOLS else "unknown")
         try:
             with urlopen(request, timeout=8) as response:
                 body = response.read(MAX_RESPONSE_BYTES + 1)
                 content_type = response.headers.get("Content-Type", "")
                 session_id = response.headers.get("Mcp-Session-Id", session_id)
+        except HTTPError as exc:
+            # Do not expose error URLs, headers, reason strings, or response bodies.
+            code = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else "unknown"
+            raise RuntimeError(f"MCP HTTP request failed at {stage}: HTTP {code}") from None
         except Exception as exc:
-            raise RuntimeError(f"MCP HTTP request failed: {type(exc).__name__}") from None
+            raise RuntimeError(f"MCP HTTP request failed at {stage}: {type(exc).__name__}") from None
         if not body:
             return {}
         message = _decode_message(body, content_type)
