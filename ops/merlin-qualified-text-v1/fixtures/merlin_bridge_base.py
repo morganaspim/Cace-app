@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Connect a loopback Merlin Studio to its private ChatGPT plugin."""
 import argparse
-from model_qualification import ModelQualifier
 import getpass
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -18,9 +17,6 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 DEFAULT_CONFIG = Path.home() / ".config" / "merlin-plugin" / "bridge.json"
 ID = re.compile("[0-9a-f]{32}")
 PROVIDERS = {"crossref", "arxiv"}
-
-# Exact source/license/build evidence is pinned in QUALIFIED_PROFILE.json.
-MODEL_QUALIFIER = ModelQualifier(runtime_license_verified=True)
 
 
 class BridgeError(Exception):
@@ -127,16 +123,7 @@ class Studio:
                 status["literature_queue_ready"] = isinstance(self.request("/api/research/jobs").get("jobs"), list)
             except BridgeError:
                 pass
-        status["model_qualification"] = self.model_qualification(detail)
         return status
-
-    def model_qualification(self, detail=None, budget_seconds=3.0):
-        try:
-            detail = detail if detail is not None else self.request("/api/status")
-            settings = self.request("/api/settings")
-        except BridgeError:
-            return MODEL_QUALIFIER.qualify({}, {}, budget_seconds=budget_seconds)
-        return MODEL_QUALIFIER.qualify(detail, settings, budget_seconds=budget_seconds)
 
     def submit_research(self, args):
         query = args.get("query")
@@ -192,9 +179,6 @@ class Studio:
         body = {"message": message}
         if "conversation_id" in args:
             body["conversation_id"] = identity(args["conversation_id"])
-        qualification = self.model_qualification(budget_seconds=6.0)
-        if qualification.get("qualified") is not True:
-            raise BridgeError("The local model does not currently match its qualified runtime profile.")
         return self.request("/api/plugin/chat", body)
 
     def get_chat(self, args):
@@ -301,4 +285,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

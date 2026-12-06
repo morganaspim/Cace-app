@@ -25,7 +25,7 @@ class DeploymentChecks(unittest.TestCase):
         source = root / "source"
         source.mkdir()
         contents = {
-            "merlin_bridge.py": b"# synthetic relay fixture\n",
+            "qualified_relay.py": b"# synthetic relay fixture\n",
             "model_qualification.py": b"# synthetic qualifier fixture\n",
             "qualify_probe.py": b"# synthetic probe fixture\n",
         }
@@ -43,7 +43,7 @@ class DeploymentChecks(unittest.TestCase):
     @contextlib.contextmanager
     def environment(self, directory, *, probe_effect=None, restart_effect=None):
         root, source = self.fixture(directory)
-        original = Path("/opt/merlin-production-studio/releases/" + "a" * 40 + "/merlin_bridge.py")
+        original = Path("/opt/merlin-production-studio/browser_relay.py")
         original_small = deployment.small_file
         dropin = root / "dropins" / "qualified-text-v1.conf"
 
@@ -83,7 +83,7 @@ class DeploymentChecks(unittest.TestCase):
             deployment.deploy_revision(source, "b" * 40)
             self.assertTrue(dropin.exists())
             self.assertEqual(probe.call_count, 2)
-            started.assert_called_once_with(source.parent / "install" / ("b" * 40) / "merlin_bridge.py", previous_pid=100)
+            started.assert_called_once_with(source.parent / "install" / ("b" * 40) / "qualified_relay.py", previous_pid=100)
             self.assertEqual([c.args[0] for c in command.call_args_list], [
                 ["/usr/bin/systemctl", "daemon-reload"],
                 ["/usr/bin/systemctl", "restart", deployment.RELAY],

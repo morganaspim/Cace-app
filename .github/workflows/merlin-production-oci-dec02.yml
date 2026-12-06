@@ -1,4 +1,4 @@
-name: Restore qualified local Merlin text chat
+name: Restore qualified Merlin chat preserving the browser relay
 
 on:
   push:
@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Verify scoped relay repair then activate with rollback
+      - name: Verify preserved relay wrapper then activate with rollback
         shell: bash
         run: |
           set -euo pipefail

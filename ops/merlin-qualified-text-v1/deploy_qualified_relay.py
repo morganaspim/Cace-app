@@ -23,14 +23,14 @@ import time
 RELAY = "merlin-production-relay.service"
 STUDIO = "merlin-production-studio.service"
 MODEL = "merlin-model-provider.service"
-EXPECTED_BASE_SHA = "3a0e13670ed0a39d2558c29ebd27a9ea1ff562e6db9719b5bb2854fecc125b37"
-PYTHON = "/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13"
+EXPECTED_BASE_SHA = "2a8c5a0c896ef7fba4245aca0df6750af74bec9213efe6d6bb76f34a70028d7c"
+PYTHON = "/opt/merlin-production-studio/titan-venv/bin/python"
 PAIRING = "/var/lib/merlin-production-studio/pairing/bridge.json"
 INSTALL_ROOT = Path("/opt/merlin-production-studio/relay-qualifications")
 DROPIN_DIR = Path("/etc/systemd/system/merlin-production-relay.service.d")
 DROPIN = DROPIN_DIR / "qualified-text-v1.conf"
 LOCK_FILE = Path("/run/lock/merlin-relay-qualified-text-v1.lock")
-FILES = ("merlin_bridge.py", "model_qualification.py", "qualify_probe.py", "QUALIFIED_PROFILE.json")
+FILES = ("qualified_relay.py", "model_qualification.py", "qualify_probe.py", "QUALIFIED_PROFILE.json")
 
 class Failure(Exception):
     pass
@@ -154,7 +154,7 @@ def deploy_revision(source, revision):
     require(property_of(RELAY, "ProtectSystem") == "strict", "RELAY_SANDBOX_CHANGED")
     relay_pid, studio_pid, model_pid = (running_pid(unit) for unit in (RELAY, STUDIO, MODEL))
     original_bridge = bridge_from_pid(relay_pid)
-    require(str(original_bridge).startswith("/opt/merlin-production-studio/releases/") and original_bridge.name == "merlin_bridge.py",
+    require(original_bridge == Path("/opt/merlin-production-studio/browser_relay.py"),
             "RELAY_SOURCE_LOCATION_CHANGED")
     require(hashlib.sha256(small_file(original_bridge)).hexdigest() == EXPECTED_BASE_SHA,
             "RELAY_SOURCE_HASH_CHANGED")
@@ -190,8 +190,8 @@ def deploy_revision(source, revision):
     dropin_identity = None
     try:
         root_directory(DROPIN_DIR, create=True)
-        content = ("[Service]\nWorkingDirectory=" + str(candidate) + "\nExecStart=\nExecStart=" + PYTHON + " -B "
-                   + str(candidate / "merlin_bridge.py") + " --config " + PAIRING + " --studio-port 18771 run\n")
+        content = ("[Service]\nExecStart=\nExecStart=" + PYTHON + " -B "
+                   + str(candidate / "qualified_relay.py") + " --config " + PAIRING + " --studio-port 18771 run\n")
         # Exclusive creation prevents silently replacing another repair.
         with DROPIN.open("x") as stream:
             changed = True
@@ -203,7 +203,7 @@ def deploy_revision(source, revision):
             os.fsync(stream.fileno())
         command(["/usr/bin/systemctl", "daemon-reload"])
         command(["/usr/bin/systemctl", "restart", RELAY], timeout=20)
-        verify_relay_started(candidate / "merlin_bridge.py", previous_pid=relay_pid)
+        verify_relay_started(candidate / "qualified_relay.py", previous_pid=relay_pid)
         require(running_pid(STUDIO) == studio_pid and running_pid(MODEL) == model_pid,
                 "STUDIO_OR_MODEL_PROCESS_CHANGED")
         probe(candidate)

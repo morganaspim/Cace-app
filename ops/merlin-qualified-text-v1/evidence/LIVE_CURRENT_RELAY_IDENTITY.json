@@ -1,0 +1,26 @@
+{
+  "classes": {},
+  "command_shape_matches": true,
+  "imports": [],
+  "inference_calls": 0,
+  "interpreter_in_original_deploy_allowlist": false,
+  "launcher_basename": "python",
+  "matches_studio_binary": true,
+  "mutations": 0,
+  "python_bytes": 22131576,
+  "python_executable_basename": "python3.13",
+  "python_flags": [],
+  "python_group_world_writable": false,
+  "python_launcher": "/opt/merlin-production-studio/titan-venv/bin/python",
+  "python_root_owned": false,
+  "python_sha256": "f53c112756a06959fd532fa70e3108f89b90550c71f5c1afc26f8985c772a121",
+  "relay_group_world_writable": false,
+  "relay_release": "merlin-production-studio",
+  "relay_root_owned": true,
+  "relay_script_path": "/opt/merlin-production-studio/browser_relay.py",
+  "relay_sha256": "2a8c5a0c896ef7fba4245aca0df6750af74bec9213efe6d6bb76f34a70028d7c",
+  "schema": "merlin-relay-identity/1",
+  "top_level_functions": [
+    "named_client"
+  ]
+}

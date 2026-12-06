@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only preflight as the existing unprivileged relay account."""
 import json
-from merlin_bridge import Studio
-studio = Studio(18771)
+from qualified_relay import make_studio
+studio = make_studio(18771)
 status = studio.status()
 qualification = status.get("model_qualification", {})
 print(json.dumps({"schema":"merlin-qualified-relay-probe/1",

@@ -6,9 +6,17 @@ from unittest.mock import patch
 
 BUNDLE = Path(__file__).parent / "host_bundle"
 sys.path.insert(0, str(BUNDLE))
-spec = importlib.util.spec_from_file_location("qualified_bridge_under_test", BUNDLE / "merlin_bridge.py")
+spec = importlib.util.spec_from_file_location("qualified_bridge_under_test", Path(__file__).parent / "fixtures" / "merlin_bridge_base.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+wrapper_spec = importlib.util.spec_from_file_location("qualified_wrapper_under_test", BUNDLE / "qualified_relay.py")
+wrapper = importlib.util.module_from_spec(wrapper_spec)
+wrapper_spec.loader.exec_module(wrapper)
+preserved_methods = {name: getattr(bridge.Studio, name) for name in ("request", "submit_research", "get_research", "get_chat", "cancel_chat")}
+preserved_transport = bridge.relay_request
+preserved_opener = bridge.build_opener
+wrapper.install_qualification(bridge, wrapper.MODEL_QUALIFIER)
+bridge.MODEL_QUALIFIER = wrapper.MODEL_QUALIFIER
 
 
 class FakeStudio(bridge.Studio):
@@ -31,6 +39,12 @@ class FakeStudio(bridge.Studio):
 
 
 class BridgeQualificationTests(unittest.TestCase):
+    def test_existing_transport_research_and_retained_run_methods_are_preserved(self):
+        self.assertIs(bridge.relay_request, preserved_transport)
+        self.assertIs(bridge.build_opener, preserved_opener)
+        for name, method in preserved_methods.items():
+            self.assertIs(getattr(bridge.Studio, name), method)
+
     def test_status_adds_receipt_preserves_research_and_drops_private_status(self):
         studio = FakeStudio()
         with patch.object(bridge.MODEL_QUALIFIER, "qualify", return_value={"qualified": True}) as gate:

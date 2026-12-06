@@ -4,7 +4,9 @@ This revision restores the existing private Production Merlin text-chat route on
 
 Model identity and Apache-2.0 license are tied to the official Qwen repository at f86cb2c1fa58255f8052cc32aeede1b7482d4361. Runtime MIT licensing is tied to llama.cpp source 2a4daf0e08d6a9b6993ee0d4a9a3cfc35a6f405c through the original successful OCI build artifact and fresh matching binary hash. This is recorded-build provenance, not a reproducible rebuild or model-capability benchmark.
 
-The deployment runs on the existing cace-oci-a1 runner. It verifies the old relay hash, creates a new root-owned relay revision, performs a read-only qualification probe as the existing merlin-studio user, and activates a single new relay service drop-in. Activation checks the actual running relay command. Failure after activation restores and verifies the old relay. Studio/model process identities must remain unchanged. Existing pairing credentials, Site access, model weights, resource settings, and unrelated services are preserved.
+The deployment runs on the existing cace-oci-a1 runner. It verifies the old relay hash, creates a new root-owned qualification wrapper revision, performs a read-only qualification probe as the existing merlin-studio user, and activates a single new relay service drop-in. Activation checks the actual running relay command. Failure after activation restores and verifies the old relay. Studio/model process identities must remain unchanged. Existing pairing credentials, Site access, model weights, resource settings, and unrelated services are preserved.
+
+The existing browser_relay.py, its User-Agent transport, original merlin_bridge module, Titan virtual environment, working directory and environment remain in use. The wrapper decorates only Studio.status and Studio.start_chat. Exact original source hashes are checked before import.
 
 The matching Site source revision is 1eac4f6151fdbdd381d5e5f3699deed626676ff3. Publication and an end-to-end local-model reply must be recorded separately before claiming recovery complete.
 

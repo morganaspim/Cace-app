@@ -31,9 +31,16 @@
   "titan_status": "TITAN_UNVERIFIED",
   "current_live_qualification_requires_fresh_receipt": true,
   "files_sha256": {
-    "merlin_bridge.py": "b021d3e511da617b60602c451ae619f4d77b1ca3688c135c932b2a70e9d58323",
+    "qualified_relay.py": "a2a1c0f33a8856cd1d80015ee4e0081b4c79b43627ef600fedb4c9c9b7fa63ea",
     "model_qualification.py": "0a573b81bc756a70091c153f652824079cff2f683074e2dced6596cb411456b8",
-    "qualify_probe.py": "d0e8783c89ce0779a1a94a7bfd803dbaa3c55f98cd96b21e2d20ebdd4fd9db0b"
+    "qualify_probe.py": "ae18950f74bc9cfc062f32f1c650e1da058ed524042493c2d4ca88d5040dfbfb"
   },
-  "provenance_file_sha256": "765e53d5856a0b11a9ccbb682de732a941dcf1a669df18f4efac1be318672661"
+  "provenance_file_sha256": "765e53d5856a0b11a9ccbb682de732a941dcf1a669df18f4efac1be318672661",
+  "preserved_relay": {
+    "python_launcher": "/opt/merlin-production-studio/titan-venv/bin/python",
+    "python_binary_sha256": "f53c112756a06959fd532fa70e3108f89b90550c71f5c1afc26f8985c772a121",
+    "browser_relay_sha256": "2a8c5a0c896ef7fba4245aca0df6750af74bec9213efe6d6bb76f34a70028d7c",
+    "base_bridge_sha256": "3c2e1c11c4cf6ddf0952c89048834cc8aa0b502dfbf823e544deca25f51122c7",
+    "preserve_existing_working_directory_and_environment": true
+  }
 }
