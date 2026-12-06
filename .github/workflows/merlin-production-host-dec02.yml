@@ -1,4 +1,4 @@
-name: Merlin Production OCI service readiness
+name: Merlin Production read-only model inventory
 
 on:
   push:
@@ -10,63 +10,549 @@ permissions:
 
 jobs:
   host-readiness:
-    if: github.run_attempt == 1
+    if: github.run_attempt == 1 && github.repository == 'morganaspim/Cace-app' && github.actor == 'morganaspim'
     runs-on: [self-hosted, cace, oci, aarch64]
     timeout-minutes: 3
     steps:
-      - name: Inspect the existing Merlin installation
+      - name: Read bounded model and runtime identity without inference or mutation
         shell: bash
-        env:
-          MERLIN_PAIRING: ${{ secrets.MERLIN_PRODUCTION_PAIRING }}
         run: |
           set -euo pipefail
           test "$RUNNER_NAME" = cace-oci-a1
-          if [[ -n "$MERLIN_PAIRING" ]]; then echo GITHUB_PAIRING_CONFIGURED=yes; else echo GITHUB_PAIRING_CONFIGURED=no; fi
-          unset MERLIN_PAIRING
-          for unit in merlin-production-studio merlin-production-model merlin-model-provider; do
-            echo "UNIT=$unit.service"
-            systemctl show "$unit.service" --no-pager -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus || true
+          test "$(uname -m)" = aarch64
+          py=
+          for candidate in /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13 /usr/bin/python3; do
+            if [[ -x "$candidate" ]] && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+              py=$candidate
+              break
+            fi
           done
-          sudo -n python3 - <<'PY'
+          test -n "$py"
+          sudo -n "$py" -B - <<'PY_MODEL_INVENTORY'
+          #!/usr/bin/env python3
+          """Bounded read-only inventory of the existing Production Merlin text-model path.
+          
+          Run with Python -B. No inference, mutation, credentials, logs, environment reads,
+          redirects, arbitrary URLs, port scanning, or service control. stdout is sanitized
+          JSON only. --self-test exercises synthetic in-memory fixtures and makes no host
+          service or HTTP requests. This is inventory, not a qualification attestation.
+          
+          Grounded in the retained deploy.sh and upgrade-reliability.sh:
+            merlin-production-studio.service, 127.0.0.1:18771/api/status;
+            merlin-model-provider.service; observed loopback model port -> /v1/models;
+            /opt/merlin-production-studio/releases/<commit>/portable/merlin_studio/server.py.
+          """
+          from __future__ import annotations
+          
+          import hashlib
+          import http.client
+          import io
+          import ipaddress
           import json
           import os
           from pathlib import Path
-          import shutil
+          import platform
+          import re
+          import signal
           import stat
           import subprocess
-          from urllib.request import urlopen
-
-          def yes(name, condition):
-              print(name + "=" + ("yes" if condition else "no"))
-
-          checks = {
-              "permission": "permission denied",
-              "missing_file": "no such file or directory",
-              "import": "modulenotfounderror",
-              "bad_interpreter": "failed at step exec",
-              "workdir": "failed at step chdir",
-              "address_in_use": "address already in use",
-              "loader": "error while loading shared libraries",
-              "sqlite": "unable to open database file",
-              "model_load": "failed to load model",
-          }
-          for service in ("merlin-production-studio", "merlin-production-model"):
-              log = subprocess.run(
-                  ["journalctl", "-u", service, "-n", "80", "-o", "cat", "--no-pager"],
-                  capture_output=True, text=True, timeout=8).stdout.lower()
-              print(service + "_failure_classes=" + ",".join(k for k, v in checks.items() if v in log))
-          existing = subprocess.run(
-              ["systemctl", "show", "merlin-model-provider", "-p", "ExecStart", "--value"],
-              capture_output=True, text=True, timeout=4).stdout
-          import re
-          match = re.search(r"--port(?:=|\s+)([0-9]{2,5})(?:\s|;)", existing)
-          if match and re.search(r"--host(?:=|\s+)127\.0\.0\.1(?:\s|;)", existing):
-              port = int(match[1])
+          import sys
+          import time
+          import unittest
+          from urllib.parse import urlsplit
+          
+          
+          TOTAL_SECONDS = 60.0
+          MODEL_BYTES_LIMIT = 4 * 1024**3
+          RUNTIME_BYTES_LIMIT = 256 * 1024**2
+          METADATA_BYTES_LIMIT = 131072
+          HTTP_BYTES_LIMIT = 65536
+          STUDIO_SERVICE = "merlin-production-studio.service"
+          MODEL_SERVICE = "merlin-model-provider.service"
+          RELEASE_ROOT = Path("/opt/merlin-production-studio/releases")
+          SERVICE_FIELDS = (
+              "LoadState", "ActiveState", "SubState", "MainPID", "MemoryCurrent",
+              "MemoryPeak", "MemoryMax", "MemoryHigh", "CPUUsageNSec",
+              "CPUQuotaPerSecUSec", "TasksCurrent", "TasksMax", "NRestarts",
+              "ExecMainCode", "ExecMainStatus",
+          )
+          NUMERIC_FLAGS = {"--ctx-size": "context_size", "-c": "context_size",
+                           "--threads": "threads", "-t": "threads", "--parallel": "parallel"}
+          _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,159}\Z")
+          _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}\Z")
+          _HASH = re.compile(r"[0-9a-f]{64}\Z")
+          _COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+          _SECRETISH = re.compile(r"(?:^|[/:._-])(?:sk|hf|api.?key|password|secret|token)(?:[/:._-]|$)", re.I)
+          
+          
+          class BudgetExpired(Exception):
+              pass
+          
+          
+          class Budget:
+              def __init__(self, seconds=TOTAL_SECONDS):
+                  self.started = time.monotonic()
+                  self.deadline = self.started + seconds
+          
+              def remaining(self, maximum=5.0):
+                  left = self.deadline - time.monotonic()
+                  if left <= 0:
+                      raise BudgetExpired()
+                  return min(maximum, left)
+          
+          
+          def safe_basename(value):
+              if type(value) is not str:
+                  return None
+              name = value.rsplit("/", 1)[-1]
+              return name if _NAME.fullmatch(name) and not _SECRETISH.search(name) else None
+          
+          
+          def safe_model_id(value):
+              if type(value) is not str or not value or _SECRETISH.search(value):
+                  return None
+              if value.startswith("/"):
+                  return safe_basename(value)
+              return value if _MODEL_ID.fullmatch(value) and ".." not in value else None
+          
+          
+          def loopback_endpoint(value):
+              """Never return the raw URL; only a numeric loopback origin and port."""
+              if type(value) is not str or len(value) > 2048:
+                  return None
               try:
-                  with urlopen(f"http://127.0.0.1:{port}/health", timeout=4) as result:
-                      yes("EXISTING_LOOPBACK_MODEL_HEALTHY", result.status == 200)
-              except (OSError, ValueError):
-                  yes("EXISTING_LOOPBACK_MODEL_HEALTHY", False)
-          for cmd in ("zstd", "unzstd", "podman", "bwrap"):
-              yes("COMMAND_" + cmd, shutil.which(cmd))
-          PY
+                  parsed = urlsplit(value)
+                  if (parsed.scheme != "http" or parsed.username or parsed.password
+                          or parsed.query or parsed.fragment or not parsed.hostname):
+                      return None
+                  address = ipaddress.ip_address(parsed.hostname)
+                  if not address.is_loopback or not parsed.port or not 1 <= parsed.port <= 65535:
+                      return None
+                  return {"loopback": True, "host": str(address), "port": parsed.port, "scheme": "http"}
+              except (ValueError, TypeError):
+                  return None
+          
+          
+          def parse_model_cmdline(raw):
+              """Return a PRIVATE model path plus numeric flags; never print raw argv."""
+              if type(raw) is not bytes or len(raw) > METADATA_BYTES_LIMIT:
+                  raise ValueError("invalid command line")
+              args = raw.decode("utf-8", errors="strict").split("\0")
+              model = None
+              options = {}
+              i = 1
+              while i < len(args):
+                  token = args[i]
+                  flag, equal, value = token.partition("=")
+                  if flag in {"--model", "-m"} or flag in NUMERIC_FLAGS:
+                      if not equal:
+                          i += 1
+                          if i >= len(args):
+                              raise ValueError("missing allowlisted argument")
+                          value = args[i]
+                      if flag in {"--model", "-m"}:
+                          if model is not None or not value or len(value) > 4096 or "\n" in value:
+                              raise ValueError("ambiguous model path")
+                          model = value
+                      else:
+                          key = NUMERIC_FLAGS[flag]
+                          if key in options or not re.fullmatch(r"[0-9]{1,10}", value):
+                              raise ValueError("invalid numeric model option")
+                          number = int(value)
+                          if not 1 <= number <= 2147483647:
+                              raise ValueError("invalid numeric model option")
+                          options[key] = number
+                  i += 1
+              return model, options
+          
+          
+          def sanitize_status(data):
+              if type(data) is not dict:
+                  return {"status": "invalid_response"}, None
+              model = data.get("model") if type(data.get("model")) is dict else {}
+              core = data.get("core_runtime") if type(data.get("core_runtime")) is dict else {}
+              selected = {"status": "read", "studio_ready": data.get("ready") is True,
+                          "plugin_text_chat": data.get("plugin_text_chat") is True,
+                          "model_configured": model.get("configured") is True,
+                          "model_reachable_last_studio_probe": model.get("reachable") is True}
+              for key in ("available", "healthy"):
+                  selected["core_" + key] = core.get(key) if type(core.get(key)) is bool else None
+              selected["model_id"] = safe_model_id(model.get("model_id", model.get("id")))
+              endpoint = None
+              for key in ("endpoint", "url", "base_url"):
+                  if model.get(key) is not None:
+                      endpoint = loopback_endpoint(model[key])
+                      break
+              selected["model_endpoint"] = endpoint
+              return selected, endpoint
+          
+          
+          def http_json(host, port, path, budget):
+              # The only callers use the fixed Studio path or the observed loopback model
+              # origin plus the deployment-script's fixed /v1/models metadata path.
+              if not ipaddress.ip_address(host).is_loopback or path not in {"/api/status", "/v1/models"}:
+                  raise ValueError("unsupported diagnostic endpoint")
+              connection = http.client.HTTPConnection(host, port, timeout=budget.remaining(4.0))
+              try:
+                  connection.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
+                  response = connection.getresponse()
+                  if response.status != 200:
+                      return None, {"status": "http_error", "http_status": response.status}
+                  raw = response.read(HTTP_BYTES_LIMIT + 1)
+                  if len(raw) > HTTP_BYTES_LIMIT:
+                      return None, {"status": "response_too_large"}
+                  return json.loads(raw.decode("utf-8")), {"status": "read"}
+              except BudgetExpired:
+                  raise
+              except Exception as exc:
+                  return None, {"status": "unavailable", "error_type": type(exc).__name__}
+              finally:
+                  connection.close()
+          
+          
+          def service_status(unit, budget):
+              if unit not in {STUDIO_SERVICE, MODEL_SERVICE}:
+                  raise ValueError("unsupported service")
+              try:
+                  proc = subprocess.run(
+                      ["/usr/bin/systemctl", "show", unit, "--no-pager", "--property=" + ",".join(SERVICE_FIELDS)],
+                      check=False, capture_output=True, timeout=budget.remaining(4.0),
+                  )
+                  if proc.returncode or len(proc.stdout) > 16384:
+                      return {"status": "unavailable", "exit_code": proc.returncode}
+                  fields = {}
+                  for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+                      key, separator, value = line.partition("=")
+                      if not separator or key not in SERVICE_FIELDS:
+                          continue
+                      if key in {"LoadState", "ActiveState", "SubState"}:
+                          if value in {"loaded", "not-found", "masked", "error", "active", "inactive", "failed",
+                                       "activating", "deactivating", "running", "dead", "exited", "auto-restart", "start", "stop"}:
+                              fields[key] = value
+                      elif re.fullmatch(r"[0-9]{1,22}", value):
+                          fields[key] = int(value)
+                      elif value == "infinity":
+                          fields[key] = value
+                      elif key == "CPUQuotaPerSecUSec" and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,6})?(?:us|ms|s|min|h)", value):
+                          fields[key] = value
+                  return {"status": "read", "fields": fields}
+              except BudgetExpired:
+                  raise
+              except Exception as exc:
+                  return {"status": "unavailable", "error_type": type(exc).__name__}
+          
+          
+          def read_bounded(path, maximum, budget):
+              budget.remaining()
+              with open(path, "rb") as stream:
+                  data = stream.read(maximum + 1)
+              if len(data) > maximum:
+                  raise ValueError("bounded read exceeded")
+              return data
+          
+          
+          def hash_stream(stream, budget, maximum):
+              h = hashlib.sha256()
+              count = 0
+              while True:
+                  budget.remaining()
+                  chunk = stream.read(min(1024 * 1024, maximum - count + 1))
+                  if not chunk:
+                      return h.hexdigest(), count
+                  count += len(chunk)
+                  if count > maximum:
+                      raise ValueError("file grew beyond hash budget")
+                  h.update(chunk)
+          
+          
+          def file_digest(path, budget, maximum, *, expected_weight=False):
+              """Hash only a regular bounded file; no content or full path is returned."""
+              try:
+                  budget.remaining()
+                  with open(path, "rb") as stream:
+                      before = os.fstat(stream.fileno())
+                      if not stat.S_ISREG(before.st_mode):
+                          return {"status": "not_a_regular_file"}
+                      if before.st_size > maximum:
+                          return {"status": "not_hashed_size_bound", "bytes": before.st_size, "maximum_bytes": maximum}
+                      if expected_weight:
+                          magic = stream.read(8)
+                          stream.seek(0)
+                          suffix = str(path).lower().rsplit(".", 1)[-1]
+                          if suffix == "gguf" and magic[:4] != b"GGUF":
+                              return {"status": "not_hashed_invalid_gguf_header", "bytes": before.st_size}
+                      value, count = hash_stream(stream, budget, maximum)
+                      after = os.fstat(stream.fileno())
+                      if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                          after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns
+                      ) or count != after.st_size:
+                          return {"status": "not_hashed_file_changed", "bytes_read": count}
+                      return {"status": "hashed", "bytes": count, "sha256": value}
+              except BudgetExpired:
+                  return {"status": "not_hashed_time_bound"}
+              except Exception as exc:
+                  return {"status": "unavailable", "error_type": type(exc).__name__}
+          
+          
+          def license_markers(raw):
+              """Recognize text markers only; never represent detection as legal approval."""
+              text = raw.decode("utf-8", errors="replace")
+              found = []
+              if ("Apache License" in text and "Version 2.0" in text) or re.search(r"SPDX-License-Identifier:\s*Apache-2\.0\b", text):
+                  found.append("Apache-2.0")
+              if ("Permission is hereby granted, free of charge" in text and "THE SOFTWARE IS PROVIDED" in text) or re.search(r"SPDX-License-Identifier:\s*MIT\b", text):
+                  found.append("MIT")
+              return found
+          
+          
+          def sanitize_manifest(data):
+              if type(data) is not dict:
+                  return {}
+              result = {}
+              for key in ("model_id", "model"):
+                  if safe_model_id(data.get(key)):
+                      result[key] = safe_model_id(data[key])
+              for key in ("revision", "commit"):
+                  if type(data.get(key)) is str and _COMMIT.fullmatch(data[key]):
+                      result[key] = data[key]
+              for key in ("sha256", "model_sha256", "license_sha256"):
+                  if type(data.get(key)) is str and _HASH.fullmatch(data[key]):
+                      result[key] = data[key]
+              for key in ("license", "license_spdx"):
+                  if data.get(key) in ("MIT", "Apache-2.0"):
+                      result[key] = data[key]
+              for key in ("file", "filename"):
+                  if safe_basename(data.get(key)):
+                      result[key] = safe_basename(data[key])
+              if type(data.get("size_bytes")) is int and 0 <= data["size_bytes"] <= MODEL_BYTES_LIMIT:
+                  result["size_bytes"] = data["size_bytes"]
+              return result
+          
+          
+          def adjacent_metadata(model_path, budget):
+              result = []
+              # Fixed adjacent public metadata names only. No globs, recursion, credentials,
+              # generic config files, or reads from unrelated directories.
+              for name in ("LICENSE", "LICENSE.txt", "LICENSE.md", "model_manifest.json", "manifest.json"):
+                  budget.remaining()
+                  path = model_path.parent / name
+                  try:
+                      if path.is_symlink() or not path.is_file():
+                          continue
+                      raw = read_bounded(path, METADATA_BYTES_LIMIT, budget)
+                      row = {"basename": name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+                      if name.startswith("LICENSE"):
+                          row["detected_license_markers"] = license_markers(raw)
+                          row["license_verified_for_model"] = False
+                      else:
+                          row["selected_manifest_metadata"] = sanitize_manifest(json.loads(raw.decode("utf-8")))
+                          row["manifest_claims_independently_verified"] = False
+                      result.append(row)
+                  except BudgetExpired:
+                      raise
+                  except Exception as exc:
+                      result.append({"basename": name, "status": "unavailable", "error_type": type(exc).__name__})
+              return result
+          
+          
+          def memory_fields(raw, selected):
+              fields = {}
+              for line in raw.decode("ascii", errors="ignore").splitlines():
+                  match = re.fullmatch(r"([A-Za-z_]+):\s+([0-9]+)(?:\s+(kB))?\s*", line)
+                  if match and match[1] in selected:
+                      fields[match[1]] = int(match[2]) * (1024 if match[3] else 1)
+              return fields
+          
+          
+          def release_from_cmdline(raw):
+              for arg in raw.decode("utf-8", errors="strict").split("\0"):
+                  match = re.fullmatch(re.escape(str(RELEASE_ROOT)) + r"/([0-9a-f]{40})/portable/merlin_studio/server\.py", arg)
+                  if match:
+                      return match[1]
+              return None
+          
+          
+          def process_evidence(pid, budget, *, model=False):
+              if type(pid) is not int or not 1 <= pid <= 2147483647:
+                  return {"status": "no_main_pid"}
+              base = Path("/proc") / str(pid)
+              result = {"pid": pid}
+              try:
+                  before_stat = read_bounded(base / "stat", 8192, budget)
+                  raw = read_bounded(base / "cmdline", METADATA_BYTES_LIMIT, budget)
+                  result["memory"] = memory_fields(read_bounded(base / "status", 65536, budget), {"VmRSS", "VmSize", "Threads"})
+                  executable = os.readlink(base / "exe")
+                  result["runtime_binary"] = {"basename": safe_basename(executable.removesuffix(" (deleted)")),
+                                              **file_digest(base / "exe", budget, RUNTIME_BYTES_LIMIT)}
+                  if model:
+                      private_model_path, options = parse_model_cmdline(raw)
+                      result["selected_numeric_options"] = options
+                      if private_model_path:
+                          path = Path(private_model_path)
+                          if not path.is_absolute():
+                              path = Path(os.readlink(base / "cwd")) / path
+                          path = path.resolve(strict=True)
+                          if path.parts[1:2] in (("proc",), ("sys",), ("dev",)) or path.suffix.lower() not in {".gguf", ".safetensors", ".bin"}:
+                              result["model_file"] = {"status": "unsupported_model_path_or_format"}
+                          else:
+                              result["model_file"] = {"basename": safe_basename(path.name),
+                                                      **file_digest(path, budget, MODEL_BYTES_LIMIT, expected_weight=True)}
+                              result["adjacent_public_metadata"] = adjacent_metadata(path, budget)
+                      else:
+                          result["model_file"] = {"status": "no_allowlisted_model_argument"}
+                  else:
+                      revision = release_from_cmdline(raw)
+                      result["studio_release_revision"] = revision
+                      if revision:
+                          result["studio_source"] = {
+                              name: file_digest(RELEASE_ROOT / revision / "portable/merlin_studio" / name, budget, 2 * 1024**2)
+                              for name in ("server.py", "engine.py")
+                          }
+                  # starttime is field 22; comm can contain spaces and parentheses, so split
+                  # after the final ')' instead of reporting raw /proc stat text.
+                  def identity(value):
+                      fields = value.rsplit(b")", 1)[1].split()
+                      return fields[19]
+                  after_stat = read_bounded(base / "stat", 8192, budget)
+                  result["process_identity_stable"] = identity(before_stat) == identity(after_stat)
+                  if not result["process_identity_stable"]:
+                      result["qualification_usable"] = False
+              except BudgetExpired:
+                  result["status"] = "time_budget_exhausted"
+              except Exception as exc:
+                  result["status"] = "partial_or_unavailable"
+                  result["error_type"] = type(exc).__name__
+              return result
+          
+          
+          def collect():
+              budget = Budget()
+              result = {"schema": "merlin-model-readonly-inventory/1", "mode": "read_only_inventory",
+                        "budget_seconds": TOTAL_SECONDS, "model_hash_limit_bytes": MODEL_BYTES_LIMIT,
+                        "inference_calls": 0, "mutations": 0, "credential_values_emitted": False,
+                        "scope": "existing Studio and model-provider services only",
+                        "qualification": "not_established_by_inventory"}
+              try:
+                  result["host"] = {"architecture": platform.machine(), "cpu_count": os.cpu_count(),
+                                    "python": platform.python_version(),
+                                    "memory": memory_fields(read_bounded("/proc/meminfo", 65536, budget), {"MemTotal", "MemAvailable"})}
+                  detail, http = http_json("127.0.0.1", 18771, "/api/status", budget)
+                  if detail is not None:
+                      result["studio_status"], endpoint = sanitize_status(detail)
+                  else:
+                      result["studio_status"], endpoint = http, None
+                  # Retain only sanitized selected fields; never serialize original status.
+                  del detail
+                  result["services"] = {unit: service_status(unit, budget) for unit in (STUDIO_SERVICE, MODEL_SERVICE)}
+                  if endpoint:
+                      metadata, readback = http_json(endpoint["host"], endpoint["port"], "/v1/models", budget)
+                      ids = []
+                      if type(metadata) is dict and type(metadata.get("data")) is list:
+                          for item in metadata["data"][:16]:
+                              if type(item) is dict and safe_model_id(item.get("id")):
+                                  ids.append(safe_model_id(item["id"]))
+                      result["model_metadata"] = {**readback, "model_ids": ids, "inference_requested": False}
+                      del metadata
+                  else:
+                      result["model_metadata"] = {"status": "no_observed_safe_loopback_endpoint"}
+                  for unit, key, is_model in ((STUDIO_SERVICE, "studio_process", False), (MODEL_SERVICE, "model_process", True)):
+                      pid = result["services"][unit].get("fields", {}).get("MainPID")
+                      result[key] = process_evidence(pid, budget, model=is_model)
+              except BudgetExpired:
+                  result["budget_exhausted"] = True
+              except Exception as exc:
+                  result["collection_error_type"] = type(exc).__name__
+              result["elapsed_seconds"] = round(time.monotonic() - budget.started, 3)
+              return result
+          
+          
+          class FixtureChecks(unittest.TestCase):
+              def test_allowlisted_command_arguments_only(self):
+                  secret = "fixture-secret-value-never-emit"
+                  raw = "\0".join(["llama-server", "--api-key", secret, "-m", "/private/models/Qwen3-Q8.gguf",
+                                     "-c", "4096", "--threads=4", "--parallel", "1", ""]).encode()
+                  path, options = parse_model_cmdline(raw)
+                  self.assertEqual(path, "/private/models/Qwen3-Q8.gguf")
+                  self.assertEqual(options, {"context_size": 4096, "threads": 4, "parallel": 1})
+                  self.assertNotIn(secret, json.dumps(options))
+          
+              def test_ambiguous_or_invalid_arguments_rejected(self):
+                  for args in (["runtime", "-m", "a.gguf", "--model=b.gguf"],
+                               ["runtime", "--threads=secret"], ["runtime", "-c", "0"]):
+                      with self.assertRaises(ValueError):
+                          parse_model_cmdline("\0".join(args).encode())
+          
+              def test_status_never_emits_credentials_or_raw_errors(self):
+                  secret = "fixture-secret-value-never-emit"
+                  data = {"session_token": secret, "ready": True, "plugin_text_chat": True,
+                          "model": {"configured": True, "reachable": True, "model_id": "Qwen/Qwen3-0.6B",
+                                    "endpoint": "http://127.0.0.1:9000/v1/chat/completions", "api_key": secret},
+                          "core_runtime": {"available": True, "healthy": False, "error": secret}}
+                  selected, endpoint = sanitize_status(data)
+                  self.assertNotIn(secret, json.dumps(selected))
+                  self.assertEqual(endpoint["port"], 9000)
+                  self.assertFalse(selected["core_healthy"])
+          
+              def test_only_numeric_loopback_origins(self):
+                  for url in ("https://127.0.0.1:9000/", "http://example.org:9000/", "http://localhost:9000/",
+                              "http://user:password@127.0.0.1:9000/", "http://127.0.0.1:9000/?key=secret", "http://127.0.0.1:9000/#secret"):
+                      self.assertIsNone(loopback_endpoint(url))
+                  self.assertEqual(loopback_endpoint("http://[::1]:9000/v1/chat/completions")["host"], "::1")
+          
+              def test_hash_stream_limit_and_exact_digest(self):
+                  self.assertEqual(hash_stream(io.BytesIO(b"fixture"), Budget(), 7), (hashlib.sha256(b"fixture").hexdigest(), 7))
+                  with self.assertRaises(ValueError):
+                      hash_stream(io.BytesIO(b"fixture!"), Budget(), 7)
+                  with self.assertRaises(BudgetExpired):
+                      hash_stream(io.BytesIO(b"x"), Budget(-1), 7)
+          
+              def test_license_detection_is_evidence_not_approval(self):
+                  self.assertEqual(license_markers(b"Apache License\nVersion 2.0"), ["Apache-2.0"])
+                  self.assertEqual(license_markers(b'Permission is hereby granted, free of charge\nTHE SOFTWARE IS PROVIDED "AS IS"'), ["MIT"])
+                  self.assertEqual(license_markers(b"unknown terms"), [])
+          
+              def test_manifest_and_identifiers_drop_secrets(self):
+                  selected = sanitize_manifest({"model_id": "Qwen/Qwen3-0.6B", "api_key": "never-emit",
+                                                "url": "https://example.org/?token=never-emit", "license": "Apache-2.0",
+                                                "filename": "/private/owner/model.gguf", "sha256": "f" * 64})
+                  self.assertEqual(selected["filename"], "model.gguf")
+                  self.assertNotIn("never-emit", json.dumps(selected))
+                  self.assertIsNone(safe_model_id("hf_privatecredential"))
+                  self.assertEqual(safe_model_id("/private/owner/Qwen.gguf"), "Qwen.gguf")
+          
+              def test_only_declared_release_and_memory_fields(self):
+                  revision = "a" * 40
+                  self.assertEqual(release_from_cmdline(("python\0" + str(RELEASE_ROOT) + "/" + revision + "/portable/merlin_studio/server.py\0").encode()), revision)
+                  self.assertIsNone(release_from_cmdline(b"python\0/private/server.py\0"))
+                  self.assertEqual(memory_fields(b"Name: SECRET\nVmRSS: 100 kB\nThreads: 3\nVmSize: 200 kB\n", {"VmRSS", "Threads"}), {"VmRSS": 102400, "Threads": 3})
+          
+          
+          def main():
+              if sys.argv[1:] == ["--self-test"]:
+                  suite = unittest.defaultTestLoader.loadTestsFromTestCase(FixtureChecks)
+                  output = io.StringIO()
+                  tested = unittest.TextTestRunner(stream=output, verbosity=2).run(suite)
+                  print(json.dumps({"schema": "merlin-model-inventory-fixture-checks/1",
+                                    "tests_run": tested.testsRun, "failures": len(tested.failures), "errors": len(tested.errors),
+                                    "host_requests": 0, "inference_calls": 0, "mutations": 0, "passed": tested.wasSuccessful(),
+                                    "test_output": output.getvalue()}, sort_keys=True))
+                  return 0 if tested.wasSuccessful() else 1
+              if sys.argv[1:]:
+                  print(json.dumps({"error": "unsupported_arguments"}))
+                  return 2
+              def alarm_handler(_signum, _frame):
+                  raise BudgetExpired()
+              old_handler = signal.signal(signal.SIGALRM, alarm_handler)
+              signal.setitimer(signal.ITIMER_REAL, TOTAL_SECONDS)
+              try:
+                  result = collect()
+              finally:
+                  signal.setitimer(signal.ITIMER_REAL, 0)
+                  signal.signal(signal.SIGALRM, old_handler)
+              print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+              return 0
+          
+          
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          PY_MODEL_INVENTORY
