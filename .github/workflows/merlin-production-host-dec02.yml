@@ -1,4 +1,4 @@
-name: Merlin Production read-only relay identity
+name: Merlin Production read-only reply diagnosis
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     runs-on: [self-hosted, cace, oci, aarch64]
     timeout-minutes: 3
     steps:
-      - name: Read bounded existing relay interpreter and source identity
+      - name: Read synthetic recovery-run progress and model slot metadata
         shell: bash
         run: |
           set -euo pipefail
@@ -28,50 +28,36 @@ jobs:
             fi
           done
           test -n "$py"
-          sudo -n "$py" -B - <<'PY_RELAY_IDENTITY'
-          """Read only the existing relay's allowlisted interpreter/source identities."""
-          import ast,hashlib,json,os,re,signal,stat,subprocess
-          from pathlib import Path
+          sudo -n "$py" -B - <<'PY_REPLY_DIAGNOSTIC'
+          """Read exact synthetic recovery runs and fixed local model slot metadata only."""
+          import collections,http.client,json,signal,subprocess
           signal.alarm(20)
-          unit='merlin-production-relay.service'
-          p=subprocess.run(['/usr/bin/systemctl','show',unit,'-p','MainPID','--value'],capture_output=True,text=True,timeout=3,check=True)
-          pid=int(p.stdout.strip())
-          raw=(Path('/proc')/str(pid)/'cmdline').read_bytes()
-          assert len(raw)<=32768
-          args=raw.rstrip(b'\0').decode().split('\0')
-          allowed={'/usr/bin/python3.13','/usr/bin/python3.12','/usr/bin/python3.11','/usr/bin/python3','/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13'}
-          interpreter=args[0]
-          result={'schema':'merlin-relay-identity/1','interpreter_in_original_deploy_allowlist':interpreter in allowed,'inference_calls':0,'mutations':0}
-          if re.fullmatch(r'(?:/(?:usr|opt)/[A-Za-z0-9._+/-]+/)?python[0-9.]*',interpreter):
-           result['python_launcher']=interpreter
-           path=Path(os.readlink(Path('/proc')/str(pid)/'exe')).resolve(strict=True)
-           result['python_executable_basename']=path.name
-           assert path.is_file() and path.stat().st_size<=64*1024*1024
-           result['python_bytes']=path.stat().st_size
-           result['python_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
-           result['matches_studio_binary']=result['python_sha256']=='f53c112756a06959fd532fa70e3108f89b90550c71f5c1afc26f8985c772a121'
-           result['python_root_owned']=path.stat().st_uid==0
-           result['python_group_world_writable']=bool(path.stat().st_mode&0o022)
-           scriptargs=args[1:]
-           flags=[]
-           while scriptargs and scriptargs[0] in {'-B','-u','-I','-S'}:
-            flags.append(scriptargs.pop(0))
-           result['python_flags']=flags
-           result['command_shape_matches']=len(scriptargs)==6 and scriptargs[1:]==['--config','/var/lib/merlin-production-studio/pairing/bridge.json','--studio-port','18771','run']
-           script=Path(scriptargs[0])
-           if re.fullmatch(r'/opt/merlin-production-studio/[A-Za-z0-9._/-]+\.py',str(script)):
-            result['relay_script_path']=str(script)
-          
-            data=script.read_bytes();assert len(data)<=65536
-            result['relay_sha256']=hashlib.sha256(data).hexdigest()
-            result['relay_release']=script.parent.name
-            tree=ast.parse(data)
-            result['top_level_functions']=[node.name for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef))]
-            result['classes']={node.name:[item.name for item in node.body if isinstance(item,(ast.FunctionDef,ast.AsyncFunctionDef))] for node in tree.body if isinstance(node,ast.ClassDef)}
-            result['imports']=[node.module for node in tree.body if isinstance(node,ast.ImportFrom)]
-            result['relay_root_owned']=script.stat().st_uid==0
-            result['relay_group_world_writable']=bool(script.stat().st_mode&0o022)
-          result['launcher_basename']=Path(interpreter).name if re.fullmatch(r'[A-Za-z0-9._+-]{1,80}',Path(interpreter).name) else 'unrecognized'
-          print(json.dumps(result,sort_keys=True))
-          PY_RELAY_IDENTITY
+          def read(port,path):
+           c=http.client.HTTPConnection('127.0.0.1',port,timeout=3)
+           try:
+            c.request('GET',path);r=c.getresponse();raw=r.read(1048577)
+            if r.status!=200 or len(raw)>1048576:return {'http_status':r.status}
+            return json.loads(raw)
+           finally:c.close()
+          out={'schema':'merlin-model-reply-diagnostic/1','inference_calls':0,'mutations':0,'runs':[]}
+          for rid in ('b9405e6e11d14dc39760a0407f26e105','48139c39f64640d6a8285bab327e8c32'):
+           data=read(18771,'/api/runs/'+rid);run=data.get('run',{})
+           error=str(run.get('error') or '')
+           events=run.get('events',[])
+           deltas=[e for e in events if e.get('type')=='text_delta']
+           out['runs'].append({'id':rid,'status':run.get('status'),'created_at':run.get('created_at'),'updated_at':run.get('updated_at'),
+            'error_class':('deadline' if 'deadline' in error or 'budget' in error else 'connection' if 'connection' in error else 'stream' if 'stream' in error else 'other' if error else None),
+            'event_types':dict(collections.Counter(e.get('type','unknown') for e in events)),
+            'delta_count':len(deltas),'delta_characters':sum(len(str(e.get('content',''))) for e in deltas)})
+          slots=read(8080,'/slots')
+          if isinstance(slots,list):
+           out['slots']=[{k:s[k] for k in ('id','is_processing','n_ctx','n_predict','n_decoded','n_remaining','n_past','params','next_token') if k in s and isinstance(s[k],(bool,int,float))} for s in slots[:2]]
+          else:out['slots']=slots if set(slots).issubset({'http_status'}) else {'status':'not_list'}
+          p=subprocess.run(['/usr/bin/systemctl','show','merlin-model-provider.service','--no-pager','--property=ActiveState,CPUUsageNSec,MemoryCurrent,TasksCurrent'],capture_output=True,text=True,timeout=3)
+          out['model_service']={}
+          for line in p.stdout.splitlines():
+           k,_,v=line.partition('=')
+           if k in ('ActiveState','CPUUsageNSec','MemoryCurrent','TasksCurrent'):out['model_service'][k]=v
+          print(json.dumps(out,sort_keys=True))
+          PY_REPLY_DIAGNOSTIC
 
