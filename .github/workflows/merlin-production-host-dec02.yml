@@ -30,7 +30,7 @@ jobs:
           test -n "$py"
           sudo -n "$py" -B - <<'PY_RELAY_IDENTITY'
           """Read only the existing relay's allowlisted interpreter/source identities."""
-          import hashlib,json,os,re,signal,stat,subprocess
+          import ast,hashlib,json,os,re,signal,stat,subprocess
           from pathlib import Path
           signal.alarm(20)
           unit='merlin-production-relay.service'
@@ -59,10 +59,19 @@ jobs:
            result['python_flags']=flags
            result['command_shape_matches']=len(scriptargs)==6 and scriptargs[1:]==['--config','/var/lib/merlin-production-studio/pairing/bridge.json','--studio-port','18771','run']
            script=Path(scriptargs[0])
-           if re.fullmatch(r'/opt/merlin-production-studio/releases/[0-9a-f]{40}/merlin_bridge.py',str(script)):
+           if re.fullmatch(r'/opt/merlin-production-studio/[A-Za-z0-9._/-]+\.py',str(script)):
+            result['relay_script_path']=str(script)
+          
             data=script.read_bytes();assert len(data)<=65536
             result['relay_sha256']=hashlib.sha256(data).hexdigest()
             result['relay_release']=script.parent.name
+            tree=ast.parse(data)
+            result['top_level_functions']=[node.name for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef))]
+            result['classes']={node.name:[item.name for item in node.body if isinstance(item,(ast.FunctionDef,ast.AsyncFunctionDef))] for node in tree.body if isinstance(node,ast.ClassDef)}
+            result['imports']=[node.module for node in tree.body if isinstance(node,ast.ImportFrom)]
+            result['relay_root_owned']=script.stat().st_uid==0
+            result['relay_group_world_writable']=bool(script.stat().st_mode&0o022)
           result['launcher_basename']=Path(interpreter).name if re.fullmatch(r'[A-Za-z0-9._+-]{1,80}',Path(interpreter).name) else 'unrecognized'
           print(json.dumps(result,sort_keys=True))
           PY_RELAY_IDENTITY
+
