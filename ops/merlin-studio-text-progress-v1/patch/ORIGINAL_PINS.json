@@ -1,0 +1,18 @@
+{
+  "schema": "merlin-studio-progress-source-pins/1",
+  "upstream_commit": "7c4854d574dcf875e495cd32a16c4be62ff41fb6",
+  "files": {
+    "engine.py": {
+      "repository_path": "portable/merlin_studio/engine.py",
+      "git_blob_sha": "ade58676e2fd02cf8167d3e037a341c14a36bd8e",
+      "bytes": 29176,
+      "sha256": "8b6491e9b9589bad44b072d80a6c7a94f6843c4028500cffbcfd9e1a1e49ba3b"
+    },
+    "model.py": {
+      "repository_path": "portable/merlin_studio/model.py",
+      "git_blob_sha": "9d34543f08e94a51baa6de18828ec1270698b763",
+      "bytes": 27169,
+      "sha256": "21c6e168e0ad5352bb40e8df21571b778c8529c842a433ff7f502588d0ec6557"
+    }
+  }
+}

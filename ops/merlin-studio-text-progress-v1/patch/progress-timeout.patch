@@ -1,0 +1,225 @@
+--- a/portable/merlin_studio/engine.py
++++ b/portable/merlin_studio/engine.py
+@@ -360,11 +360,13 @@
+             # not a reason to keep exposing tools on subsequent model turns.
+             # Force one genuine model response from the already recorded result.
+             adapted_read_completed = False
+-            deadline = time.monotonic() + 180
+-            for step in range(settings["max_steps"]):
++            # A text-only request is one reply, bounded by its text-progress
++            # inactivity clock and output limits, not the multi-step work clock.
++            deadline = None if text_only else time.monotonic() + 180
++            for step in range(1 if text_only else settings["max_steps"]):
+                 if self.cancelled(run_id):
+                     raise InterruptedError("Request cancelled")
+-                if time.monotonic() > deadline:
++                if deadline is not None and time.monotonic() > deadline:
+                     raise TimeoutError("Agent request exceeded its three-minute work budget")
+                 self.store.event(run_id, "model_request", content="Thinking", step=step + 1)
+                 available_tools = [] if text_only or adapted_read_completed else self.tools().schemas()
+@@ -387,9 +389,15 @@
+                         self.store.event(run_id, "text_delta", require_active=True,
+                                          content=content[offset:offset + 8192], step=step + 1)
+                         delta_count += 1
+-                timeout = min(float(settings["model_timeout_seconds"]), deadline - time.monotonic())
+-                if callable(getattr(model, "stream", None)):
+-                    reply = model.stream(messages, available_tools, timeout=timeout,
++                timeout = float(settings["model_timeout_seconds"])
++                if deadline is not None:
++                    timeout = min(timeout, deadline - time.monotonic())
++                stream_reply = getattr(model, "stream_text_only", None) if text_only else None
++                if not callable(stream_reply):
++                    stream_reply = getattr(model, "stream", None)
++                if callable(stream_reply):
++                    # Preserve injected legacy adapters' existing call shape.
++                    reply = stream_reply(messages, available_tools, timeout=timeout,
+                                          on_delta=emit_delta, cancelled=lambda: self.cancelled(run_id))
+                 else:
+                     # Injected legacy implementations may only offer complete().
+@@ -397,7 +405,7 @@
+                     reply = model.complete(messages, available_tools, timeout=timeout)
+                 if self.cancelled(run_id):
+                     raise InterruptedError("Request cancelled")
+-                if time.monotonic() >= deadline:
++                if deadline is not None and time.monotonic() >= deadline:
+                     raise TimeoutError("Agent work budget expired after the model response")
+                 if text_only and (reply.get("tool_calls") or reply.get("_compatibility_adapter")):
+                     raise ValueError("The local model returned a tool request in text-only chat")
+@@ -423,7 +431,8 @@
+                     claims = list(FENCE.finditer(content))
+                     if len(claims) == 1:
+                         claim = claims[0]
+-                        self._lean_finish(run_id, self.lean.claim(claim[1], min(8, deadline - time.monotonic())),
++                        lean_timeout = 8 if deadline is None else min(8, deadline - time.monotonic())
++                        self._lean_finish(run_id, self.lean.claim(claim[1], lean_timeout),
+                                           content[:claim.start()] + content[claim.end():])
+                     elif math_requested or claims:
+                         self._lean_finish(run_id, {"status": "unformalized"}, content)
+--- a/portable/merlin_studio/model.py
++++ b/portable/merlin_studio/model.py
+@@ -34,6 +34,7 @@
+         self.frame_bytes = 0
+         self.frames = 0
+         self.delta_count = 0
++        self.text_progress_count = 0
+         self.content = []
+         self.content_length = 0
+         self.calls = {}
+@@ -134,6 +135,10 @@
+                 if finish not in ("stop", "length", "tool_calls"):
+                     raise ValueError("unsupported stream finish reason")
+                 self.finish_reason = finish
++            # Only a fully accepted frame with actual text earns more idle
++            # time. Role/usage frames, SSE comments and whitespace do not.
++            if content and content.strip():
++                self.text_progress_count += 1
+         except (KeyError, TypeError, ValueError, AttributeError) as exc:
+             raise ModelError("Local model returned an invalid chat stream") from exc
+ 
+@@ -231,7 +236,8 @@
+         self.settings = settings
+         self.transport = transport
+ 
+-    def _request(self, method, path, payload=None, timeout=45, *, stream=None, cancelled=None):
++    def _request(self, method, path, payload=None, timeout=45, *, stream=None, cancelled=None,
++                 progress_timeout=False):
+         parts = endpoint_parts(self.settings.get("model_url", ""))
+         if parts is None:
+             raise ModelError("No local model is configured")
+@@ -240,9 +246,14 @@
+             raise ModelError("Configured model timeout must be an integer between 10 and 120 seconds")
+         if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= allowed_timeout:
+             raise ModelError("Model request timeout exceeds its configured deadline")
++        if type(progress_timeout) is not bool or (progress_timeout and stream is None):
++            raise ValueError("Text progress timeout requires a streaming response")
+         if self.transport is not None:
+             return self.transport(method, path, payload, timeout)
+         deadline = time.monotonic() + timeout
++        deadline_lock = threading.Lock()
++        deadline_error = ("Local model made no text progress before its inactivity deadline"
++                          if progress_timeout else "Local model exceeded the total response deadline")
+         connection = http.client.HTTPConnection(parts[0], parts[1], timeout=timeout)
+         channel = None
+         response = None
+@@ -255,10 +266,20 @@
+         def remaining():
+             if interrupted.is_set() or (cancelled is not None and cancelled()):
+                 raise InterruptedError("Request cancelled")
+-            value = deadline - time.monotonic()
+-            if value <= 0 or expired.is_set():
+-                raise ModelError("Local model exceeded the total response deadline")
+-            return value
++            with deadline_lock:
++                value = deadline - time.monotonic()
++                if value <= 0 or expired.is_set():
++                    raise ModelError(deadline_error)
++                return value
++
++        def accepted_text_progress():
++            nonlocal deadline
++            remaining()
++            with deadline_lock:
++                now = time.monotonic()
++                if now >= deadline or expired.is_set():
++                    raise ModelError(deadline_error)
++                deadline = now + timeout
+ 
+         def close_channel():
+             # Retain the original socket even when HTTPConnection transfers it
+@@ -282,6 +303,24 @@
+                     close_channel()
+                     return
+ 
++        def watch_progress():
++            # One watcher per request observes the current deadline; never
++            # create a replacement Timer for each token or heartbeat.
++            while not finished.is_set():
++                if cancelled is not None and cancelled():
++                    interrupted.set()
++                    close_channel()
++                    return
++                with deadline_lock:
++                    delay = deadline - time.monotonic()
++                    if delay <= 0:
++                        expired.set()
++                if expired.is_set():
++                    close_channel()
++                    return
++                if finished.wait(min(0.05, delay)):
++                    return
++
+         try:
+             body = None if payload is None else json.dumps(payload, allow_nan=False).encode()
+             connection.timeout = remaining()
+@@ -290,12 +329,17 @@
+             # Closing a cancelled channel must not make request() silently
+             # open a replacement connection and submit the same prompt.
+             connection.auto_open = 0
+-            timer = threading.Timer(remaining(), interrupt)
+-            timer.daemon = True
+-            timer.start()
+-            if cancelled is not None:
+-                watcher = threading.Thread(target=watch_cancel, daemon=True, name="merlin-model-cancel")
++            if progress_timeout:
++                remaining()  # A cancellation during connect must precede submission.
++                watcher = threading.Thread(target=watch_progress, daemon=True, name="merlin-model-progress")
+                 watcher.start()
++            else:
++                timer = threading.Timer(remaining(), interrupt)
++                timer.daemon = True
++                timer.start()
++                if cancelled is not None:
++                    watcher = threading.Thread(target=watch_cancel, daemon=True, name="merlin-model-cancel")
++                    watcher.start()
+             connection.request(method, path, body=body, headers={"Content-Type": "application/json", "Connection": "close"})
+             if channel is not None:
+                 channel.settimeout(remaining())
+@@ -338,7 +382,10 @@
+                 if received > MAX_MODEL_BYTES:
+                     raise ModelError("Model response exceeded 2 MiB")
+                 if streaming:
++                    previous_progress = stream.text_progress_count
+                     stream.feed(part)
++                    if progress_timeout and stream.text_progress_count > previous_progress:
++                        accepted_text_progress()
+                     if stream.done and declared_length is None:
+                         break  # [DONE] ends SSE even if the peer keeps TCP open.
+                 else:
+@@ -355,7 +402,7 @@
+             if interrupted.is_set() or (cancelled is not None and cancelled()):
+                 raise InterruptedError("Request cancelled") from exc
+             if expired.is_set() or time.monotonic() >= deadline:
+-                raise ModelError("Local model exceeded the total response deadline") from exc
++                raise ModelError(deadline_error) from exc
+             if isinstance(exc, ModelError):
+                 raise
+             raise ModelError("Local model connection failed: " + str(exc)[:300]) from exc
+@@ -400,13 +447,27 @@
+ 
+     def stream(self, messages, tools, *, on_delta, cancelled, timeout=45):
+         """Emit genuine received text only; legacy JSON replies remain whole."""
++        return self._stream(messages, tools, on_delta=on_delta, cancelled=cancelled, timeout=timeout)
++
++    def stream_text_only(self, messages, tools, *, on_delta, cancelled, timeout=45):
++        """One bounded text reply with an accepted-text inactivity deadline."""
++        if tools:
++            raise ModelError("Text-only streaming cannot expose tools")
++        return self._stream(messages, tools, on_delta=on_delta, cancelled=cancelled,
++                            timeout=timeout, progress_timeout=True)
++
++    def _stream(self, messages, tools, *, on_delta, cancelled, timeout, progress_timeout=False):
+         if not callable(on_delta) or not callable(cancelled):
+             raise TypeError("Streaming requires text and cancellation callbacks")
+         if cancelled():
+             raise InterruptedError("Request cancelled")
+         payload = self._payload(messages, tools, stream=True)
++        options = {}
++        if progress_timeout:
++            payload["max_tokens"] = min(payload["max_tokens"], 384)
++            options["progress_timeout"] = True
+         result = self._request("POST", "/v1/chat/completions", payload, timeout=timeout,
+-                               stream=_ChatStream(on_delta), cancelled=cancelled)
++                               stream=_ChatStream(on_delta), cancelled=cancelled, **options)
+         if cancelled():
+             raise InterruptedError("Request cancelled")
+         return self._normalize(result, tools)

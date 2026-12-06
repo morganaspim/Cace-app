@@ -1,0 +1,33 @@
+{
+  "schema": "merlin-studio-progress-tests/1",
+  "command": "python3 -B -m unittest -v test_progress_timeout",
+  "tests": 17,
+  "passed": 17,
+  "failed": 0,
+  "reported_duration_seconds": 0.64,
+  "test_source_sha256": "a7202301f228ed03b83433fe6ba4ad60c221e665081d12cbe3cfaf22262ba459",
+  "scope": [
+    "Deterministic fake-monotonic SSE and HTTP transport",
+    "Actual socketpair HTTP/SSE reads, deadline watcher, shutdown and cancellation",
+    "Exact engine _work method with isolated unrelated imports and in-memory store",
+    "Token, content, frame and event bounds; legacy adapter call contracts"
+  ],
+  "not_performed": [
+    "Real model inference",
+    "Remote network requests",
+    "Full Studio HTTP or database suite",
+    "Host mutation or deployment"
+  ],
+  "patched_files": {
+    "engine.py": {
+      "original_sha256": "8b6491e9b9589bad44b072d80a6c7a94f6843c4028500cffbcfd9e1a1e49ba3b",
+      "patched_sha256": "7ed4cfd7af226d21303800ebbbc9e7f52f27a3f794f0fe4ad4dc02cc05956a6d",
+      "bytes": 29853
+    },
+    "model.py": {
+      "original_sha256": "21c6e168e0ad5352bb40e8df21571b778c8529c842a433ff7f502588d0ec6557",
+      "patched_sha256": "251f034559111c979f5b64f4426d06ebfa510b5f2f2dc466197169f3794cd0c8",
+      "bytes": 30201
+    }
+  }
+}
