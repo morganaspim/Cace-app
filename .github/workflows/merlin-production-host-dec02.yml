@@ -70,6 +70,7 @@ jobs:
           STUDIO_SERVICE = "merlin-production-studio.service"
           MODEL_SERVICE = "merlin-model-provider.service"
           RELEASE_ROOT = Path("/opt/merlin-production-studio/releases")
+          KNOWN_RUNTIME_SHA256 = "af4c10f1f4a1e7f0878dc9b3896bb742f65170861276ef04ddecdf2a9be3cd82"
           SERVICE_FIELDS = (
               "LoadState", "ActiveState", "SubState", "MainPID", "MemoryCurrent",
               "MemoryPeak", "MemoryMax", "MemoryHigh", "CPUUsageNSec",
@@ -187,10 +188,25 @@ jobs:
               return selected, endpoint
           
           
+          def sanitize_settings(data):
+              """Only the four runtime-budget/compatibility fields requested for this check."""
+              settings = data.get("settings") if type(data) is dict else None
+              if type(settings) is not dict:
+                  return {"status": "invalid_response"}
+              selected = {"status": "read"}
+              for key, low, high in (("max_output_tokens", 16, 2048),
+                                     ("model_timeout_seconds", 10, 120), ("max_steps", 1, 12)):
+                  value = settings.get(key)
+                  selected[key] = value if type(value) is int and low <= value <= high else None
+              mode = settings.get("tool_compatibility")
+              selected["tool_compatibility"] = mode if type(mode) is str and mode in {"native", "read_only_json"} else None
+              return selected
+          
+          
           def http_json(host, port, path, budget):
               # The only callers use the fixed Studio path or the observed loopback model
               # origin plus the deployment-script's fixed /v1/models metadata path.
-              if not ipaddress.ip_address(host).is_loopback or path not in {"/api/status", "/v1/models"}:
+              if not ipaddress.ip_address(host).is_loopback or path not in {"/api/status", "/api/settings", "/v1/models"}:
                   raise ValueError("unsupported diagnostic endpoint")
               connection = http.client.HTTPConnection(host, port, timeout=budget.remaining(4.0))
               try:
@@ -372,6 +388,88 @@ jobs:
               return None
           
           
+          def parse_runtime_version(raw):
+              """Return only a labeled numeric version and optional 7-40 hex commit."""
+              if type(raw) is not bytes or len(raw) > 16384:
+                  return {}
+              text = raw.decode("ascii", errors="ignore")
+              match = re.search(r"\bversion\s*[:=]\s*([0-9]{1,10}(?:\.[0-9]{1,10}){0,3})\s*(?:\(([0-9a-fA-F]{7,40})\))?", text)
+              if not match:
+                  return {}
+              result = {"numeric_version": match[1]}
+              if match[2]:
+                  result["commit"] = match[2].lower()
+              return result
+          
+          
+          def runtime_source_evidence(pid, executable, measured_sha256, budget):
+              """Fixed --version probe of the already-observed exact binary, plus source metadata.
+          
+              No arbitrary command flags or paths are accepted from status/model text.
+              Git commands disable optional index locks, external diff/text conversion,
+              filesystem-monitor hooks, and submodule traversal. Only exit codes/HEAD and
+              boolean tracked dirtiness are retained, never file names or raw output.
+              """
+              result = {"exact_binary_matches_prior_inventory": measured_sha256 == KNOWN_RUNTIME_SHA256}
+              if not result["exact_binary_matches_prior_inventory"]:
+                  result["status"] = "runtime_identity_changed_no_version_probe"
+                  return result
+              try:
+                  version = subprocess.run([str(Path("/proc") / str(pid) / "exe"), "--version"],
+                                           stdin=subprocess.DEVNULL, capture_output=True, check=False,
+                                           timeout=budget.remaining(3.0), cwd="/")
+                  result["version_probe"] = {"exit_code": version.returncode,
+                                             **parse_runtime_version(version.stdout + version.stderr)}
+              except BudgetExpired:
+                  raise
+              except Exception as exc:
+                  result["version_probe"] = {"status": "unavailable", "error_type": type(exc).__name__}
+              path = Path(executable.removesuffix(" (deleted)"))
+              if not path.is_absolute():
+                  return result
+              result["source_tree"] = {"status": "not_found_within_four_parent_directories"}
+              for level, parent in enumerate(list(path.parents)[:4], 1):
+                  budget.remaining()
+                  if not ((parent / ".git").is_dir() or (parent / ".git").is_file()):
+                      continue
+                  selected = {"ancestor_level": level}
+                  command = ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(parent)]
+                  try:
+                      head = subprocess.run(command + ["rev-parse", "--verify", "HEAD"],
+                                            stdin=subprocess.DEVNULL, capture_output=True, check=False,
+                                            timeout=budget.remaining(3.0))
+                      value = head.stdout.decode("ascii", errors="ignore").strip()
+                      selected["git_head"] = value if head.returncode == 0 and _COMMIT.fullmatch(value) else None
+                      codes = []
+                      for staged in (False, True):
+                          diff_args = ["diff"] + (["--cached"] if staged else [])
+                          diff = subprocess.run(command + diff_args + ["--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--"],
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                check=False, timeout=budget.remaining(3.0))
+                          codes.append(diff.returncode)
+                      selected["dirty_tracked"] = any(code == 1 for code in codes) if all(code in (0, 1) for code in codes) else None
+                      selected["licenses"] = []
+                      for name in ("LICENSE", "LICENSE.txt", "LICENSE.md"):
+                          license_file = parent / name
+                          if license_file.is_symlink() or not license_file.is_file():
+                              continue
+                          raw = read_bounded(license_file, METADATA_BYTES_LIMIT, budget)
+                          markers = license_markers(raw)
+                          selected["licenses"].append({"basename": name, "bytes": len(raw),
+                                                       "sha256": hashlib.sha256(raw).hexdigest(),
+                                                       "detected_license_markers": markers, "mit_marker_detected": "MIT" in markers})
+                      selected["binary_proven_built_from_this_tree"] = False
+                      selected["status"] = "read"
+                  except BudgetExpired:
+                      raise
+                  except Exception as exc:
+                      selected["status"] = "partial_or_unavailable"
+                      selected["error_type"] = type(exc).__name__
+                  result["source_tree"] = selected
+                  break
+              return result
+          
+          
           def process_evidence(pid, budget, *, model=False):
               if type(pid) is not int or not 1 <= pid <= 2147483647:
                   return {"status": "no_main_pid"}
@@ -385,6 +483,8 @@ jobs:
                   result["runtime_binary"] = {"basename": safe_basename(executable.removesuffix(" (deleted)")),
                                               **file_digest(base / "exe", budget, RUNTIME_BYTES_LIMIT)}
                   if model:
+                      result["runtime_source"] = runtime_source_evidence(
+                          pid, executable, result["runtime_binary"].get("sha256"), budget)
                       private_model_path, options = parse_model_cmdline(raw)
                       result["selected_numeric_options"] = options
                       if private_model_path:
@@ -443,6 +543,9 @@ jobs:
                       result["studio_status"], endpoint = http, None
                   # Retain only sanitized selected fields; never serialize original status.
                   del detail
+                  settings, settings_http = http_json("127.0.0.1", 18771, "/api/settings", budget)
+                  result["studio_settings"] = sanitize_settings(settings) if settings is not None else settings_http
+                  del settings
                   result["services"] = {unit: service_status(unit, budget) for unit in (STUDIO_SERVICE, MODEL_SERVICE)}
                   if endpoint:
                       metadata, readback = http_json(endpoint["host"], endpoint["port"], "/v1/models", budget)
@@ -525,6 +628,22 @@ jobs:
                   self.assertEqual(release_from_cmdline(("python\0" + str(RELEASE_ROOT) + "/" + revision + "/portable/merlin_studio/server.py\0").encode()), revision)
                   self.assertIsNone(release_from_cmdline(b"python\0/private/server.py\0"))
                   self.assertEqual(memory_fields(b"Name: SECRET\nVmRSS: 100 kB\nThreads: 3\nVmSize: 200 kB\n", {"VmRSS", "Threads"}), {"VmRSS": 102400, "Threads": 3})
+          
+              def test_settings_selected_fields_only(self):
+                  selected = sanitize_settings({"settings": {"max_output_tokens": 384, "model_timeout_seconds": 120,
+                                                             "max_steps": 8, "tool_compatibility": "native",
+                                                             "model_url": "secret-url", "api_key": "never-emit"},
+                                                "models": ["never-emit"]})
+                  self.assertEqual(selected, {"status": "read", "max_output_tokens": 384, "model_timeout_seconds": 120,
+                                              "max_steps": 8, "tool_compatibility": "native"})
+                  self.assertNotIn("never-emit", json.dumps(selected))
+                  self.assertIsNone(sanitize_settings({"settings": {"max_steps": True}})["max_steps"])
+          
+              def test_version_output_only_numeric_and_hex(self):
+                  selected = parse_runtime_version(b"private-path never-emit\nversion: 7415 (abcdef1234567)\nbuilt with secret-flags")
+                  self.assertEqual(selected, {"numeric_version": "7415", "commit": "abcdef1234567"})
+                  self.assertNotIn("never-emit", json.dumps(selected))
+                  self.assertEqual(parse_runtime_version(b"no version here secret"), {})
           
           
           def main():
