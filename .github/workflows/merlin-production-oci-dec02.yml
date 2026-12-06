@@ -1,4 +1,4 @@
-name: Deploy Merlin Production reliability release to OCI
+name: Restore qualified local Merlin text chat
 
 on:
   push:
@@ -26,14 +26,22 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Stage and verify the pinned reliability release
+      - name: Verify scoped relay repair then activate with rollback
         shell: bash
-        run: bash ops/merlin-production-dec02/upgrade-reliability.sh
-      - name: Capture bounded service state after failure
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = cace-oci-a1
+          test "$(uname -m)" = aarch64
+          test "$GITHUB_REPOSITORY" = morganaspim/Cace-app
+          test "$GITHUB_REF" = refs/heads/ops/merlin-production-host-dec02
+          py=/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13
+          package="$GITHUB_WORKSPACE/ops/merlin-qualified-text-v1"
+          PYTHONPATH="$package/host_bundle" "$py" -B -m unittest discover -s "$package" -p 'test_*.py' -q
+          sudo -n "$py" -B "$package/deploy_qualified_relay.py" "$package/host_bundle" "$GITHUB_SHA"
+      - name: Read bounded service state after failure
         if: failure()
         shell: bash
         run: |
-          for unit in merlin-production-model merlin-production-studio merlin-production-relay; do
-            echo "UNIT=$unit"
-            systemctl show "$unit" -p LoadState -p ActiveState -p SubState -p ExecMainStatus -p Result
+          for unit in merlin-model-provider.service merlin-production-studio.service merlin-production-relay.service; do
+            systemctl show "$unit" -p Id -p ActiveState -p SubState -p ExecMainStatus -p Result
           done

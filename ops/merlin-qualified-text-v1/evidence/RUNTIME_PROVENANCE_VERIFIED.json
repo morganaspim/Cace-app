@@ -1,0 +1,56 @@
+{
+  "schema": "merlin-runtime-provenance-evidence/1",
+  "scope": "Existing live binary identity and upstream source license; does not make model capability or runtime qualification claims.",
+  "verification_method": "GitHub successful bootstrap run artifact, recorded source-build receipt, and fresh live binary SHA-256/byte comparison. No rebuild performed.",
+  "checks": {
+    "manifest_receipt_hash_verified": true,
+    "historical_ready_status": true,
+    "live_binary_matches_historical_build_sha256": true,
+    "live_binary_matches_historical_build_bytes": true,
+    "historical_source_commit_matches_official_upstream": true,
+    "historical_source_tree_matches_official_upstream": true,
+    "historical_source_archive_hash_consistent": true,
+    "live_model_matches_historical_manifest": true,
+    "license_git_blob_verified": true,
+    "controller_hash_matches_historical_run": true,
+    "artifact_digest_verified": true
+  },
+  "runtime_binary": {
+    "basename": "llama-server",
+    "bytes": 14614984,
+    "sha256": "af4c10f1f4a1e7f0878dc9b3896bb742f65170861276ef04ddecdf2a9be3cd82",
+    "status": "hashed"
+  },
+  "runtime_source": {
+    "repository": "ggml-org/llama.cpp",
+    "commit": "2a4daf0e08d6a9b6993ee0d4a9a3cfc35a6f405c",
+    "tree": "445f2b6c9555e93c2e2c526d68497d8f47d97a1d",
+    "source_archive_sha256": "fd484b0ba95d74e0cd76ff7793f220fa3bb64bf85c9638962783d1085ee8bd28",
+    "source_archive_bytes": 38930336,
+    "version_text": "version: 0.9.0-dev (build 0, commit unknown)\nbuilt with GNU 11.5.0 for Linux aarch64"
+  },
+  "license": {
+    "spdx": "MIT",
+    "source_url": "https://github.com/ggml-org/llama.cpp/blob/2a4daf0e08d6a9b6993ee0d4a9a3cfc35a6f405c/LICENSE",
+    "bytes": 1078,
+    "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+    "git_blob_sha1": "e7dca554bcb802f98408383a864404e3aa4eacca"
+  },
+  "historical_evidence": {
+    "repository": "morganaspim/Cace-app",
+    "branch": "merlin/dot-ops/model-bootstrap-20261121",
+    "workflow_commit": "e6e247d466a553429cd73e00e301b74e0886421d",
+    "workflow_run_id": 44914708164,
+    "workflow_job_id": 136877709865,
+    "artifact_id": 14711801970,
+    "artifact_sha256": "67e3099a777643344ce408bcface89ce75312cf0350918dff7c4fb14895921b2",
+    "bootstrap_receipt_sha256": "7b7489297414d8304f12e8c0e28aec8ddd806704889f8b17986eac8ada0cba57",
+    "manifest_sha256": "35cf7ea56185126587e7dc10bb400ec53df51057407f9920d0ab03aff4299203",
+    "controller_sha256": "f47637659c5d71e5d75cdb7198a0e07092a69f1b7857d45c92fa19be40bd8fa5"
+  },
+  "live_evidence": "LIVE_INVENTORY_FOLLOWUP.json",
+  "runtime_binary_to_source_binding_verified": true,
+  "new_inference_calls": 0,
+  "new_workflow_runs": 0,
+  "production_changes": 0
+}

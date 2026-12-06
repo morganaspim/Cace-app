@@ -1,0 +1,39 @@
+{
+  "schema": "merlin-qualified-text-deployment-profile/1",
+  "profile_id": "qwen25-coder-15b-q4-oci-v1",
+  "scope": "local_model_runtime_only",
+  "runtime_source_revision": "2a4daf0e08d6a9b6993ee0d4a9a3cfc35a6f405c",
+  "model_sha256": "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
+  "runtime_sha256": "af4c10f1f4a1e7f0878dc9b3896bb742f65170861276ef04ddecdf2a9be3cd82",
+  "model_license": "Apache-2.0",
+  "runtime_license": "MIT",
+  "model_license_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+  "runtime_license_sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+  "evidence_method": "Official pinned model LFS pointer and licenses; original successful OCI source-build artifact matched against fresh live binary and model hashes. No reproducible rebuild claim.",
+  "bootstrap_run_id": 44914708164,
+  "bootstrap_artifact_sha256": "67e3099a777643344ce408bcface89ce75312cf0350918dff7c4fb14895921b2",
+  "live_inventory_runs": [
+    47619360192,
+    47619632072
+  ],
+  "upstream_model_revision": "f86cb2c1fa58255f8052cc32aeede1b7482d4361",
+  "limits": {
+    "context_size": 4096,
+    "parallel": 1,
+    "threads": 2,
+    "memory_max_bytes": 3221225472,
+    "cpu_quota_percent": 150,
+    "max_output_tokens": 384,
+    "request_timeout_seconds": 120,
+    "external_api_budget_usd": 0
+  },
+  "product_completion_policy": "Readiness and acceptance checks determine completion. Checkpoint and resume work across stages. Request recovery timeouts do not impose a whole-project deadline.",
+  "titan_status": "TITAN_UNVERIFIED",
+  "current_live_qualification_requires_fresh_receipt": true,
+  "files_sha256": {
+    "merlin_bridge.py": "b021d3e511da617b60602c451ae619f4d77b1ca3688c135c932b2a70e9d58323",
+    "model_qualification.py": "0a573b81bc756a70091c153f652824079cff2f683074e2dced6596cb411456b8",
+    "qualify_probe.py": "d0e8783c89ce0779a1a94a7bfd803dbaa3c55f98cd96b21e2d20ebdd4fd9db0b"
+  },
+  "provenance_file_sha256": "765e53d5856a0b11a9ccbb682de732a941dcf1a669df18f4efac1be318672661"
+}
