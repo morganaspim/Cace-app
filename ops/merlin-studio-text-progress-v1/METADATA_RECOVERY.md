@@ -1,0 +1,11 @@
+# Restore the reachability cache after Studio starts
+
+The text-progress source deployed successfully, but the first fresh status exposed a separate existing behavior: Studio initializes its in-memory model probe result as unreachable. The authenticated qualification gate correctly remains closed until a metadata probe establishes reachability. An earlier successful probe does not survive a Studio restart.
+
+This additive repair installs one standalone helper and one ExecStartPost hook. The helper reads local Studio status/settings, verifies the exact existing loopback model endpoint, alias and token/time caps, and invokes only the existing empty model-metadata probe. The pinned Studio implementation performs GET /v1/models for that operation. The transient session token is held in memory, never printed or saved. It then checks the actual returned model identity and refreshed cache.
+
+The helper waits for Studio readiness within a 35-second startup recovery window and allows at most three actual metadata probes. It does not submit inference, change settings, download a model, start another worker or emit credentials. If the model is unavailable on a future start, qualification stays closed and the ignored startup-hook failure leaves Studio and public research available.
+
+The installer reuses the exact previously reviewed process/filesystem guard module by SHA-256. It validates the running progress revision and original source hashes, creates only its own helper revision/drop-in, checks the loaded systemd hook command, and runs the helper once as the existing merlin-studio user. All four service process identities must remain unchanged. No service restart is requested. Other startup hooks remain present. Failure removes only this installer's unchanged owned drop-in and verifies the previous service state; it does not claim restoration if that check fails.
+
+Twenty-three focused tests cover request admission, exact configuration/metadata, delayed startup, unavailable model handling, token non-disclosure, process/source consistency, no-restart activation, and owned-file rollback. Record the real workflow result and fresh qualification separately. Installing a startup hook and executing its same helper now does not constitute a second live restart test; avoid disrupting the working service just to repeat a lifecycle check.
