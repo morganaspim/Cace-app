@@ -42,9 +42,10 @@ jobs:
           allowed={'/usr/bin/python3.13','/usr/bin/python3.12','/usr/bin/python3.11','/usr/bin/python3','/opt/cace-web/python/cpython-3.13.15-linux-aarch64-gnu/bin/python3.13'}
           interpreter=args[0]
           result={'schema':'merlin-relay-identity/1','interpreter_in_original_deploy_allowlist':interpreter in allowed,'inference_calls':0,'mutations':0}
-          if interpreter in allowed:
+          if re.fullmatch(r'(?:/(?:usr|opt)/[A-Za-z0-9._+/-]+/)?python[0-9.]*',interpreter):
            result['python_launcher']=interpreter
-           path=Path(interpreter).resolve(strict=True)
+           path=Path(os.readlink(Path('/proc')/str(pid)/'exe')).resolve(strict=True)
+           result['python_executable_basename']=path.name
            assert path.is_file() and path.stat().st_size<=64*1024*1024
            result['python_bytes']=path.stat().st_size
            result['python_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
@@ -52,12 +53,16 @@ jobs:
            result['python_root_owned']=path.stat().st_uid==0
            result['python_group_world_writable']=bool(path.stat().st_mode&0o022)
            scriptargs=args[1:]
-           if scriptargs[0]=='-B':scriptargs=scriptargs[1:]
+           flags=[]
+           while scriptargs and scriptargs[0] in {'-B','-u','-I','-S'}:
+            flags.append(scriptargs.pop(0))
+           result['python_flags']=flags
            result['command_shape_matches']=len(scriptargs)==6 and scriptargs[1:]==['--config','/var/lib/merlin-production-studio/pairing/bridge.json','--studio-port','18771','run']
            script=Path(scriptargs[0])
            if re.fullmatch(r'/opt/merlin-production-studio/releases/[0-9a-f]{40}/merlin_bridge.py',str(script)):
             data=script.read_bytes();assert len(data)<=65536
             result['relay_sha256']=hashlib.sha256(data).hexdigest()
             result['relay_release']=script.parent.name
+          result['launcher_basename']=Path(interpreter).name if re.fullmatch(r'[A-Za-z0-9._+-]{1,80}',Path(interpreter).name) else 'unrecognized'
           print(json.dumps(result,sort_keys=True))
           PY_RELAY_IDENTITY
